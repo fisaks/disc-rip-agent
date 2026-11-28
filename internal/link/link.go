@@ -18,6 +18,7 @@ import (
 
 	"github.com/fisaks/disc-rip-agent/internal/drives"
 	"github.com/fisaks/disc-rip-agent/internal/identity"
+	"github.com/fisaks/disc-rip-agent/internal/makemkv"
 	"github.com/gorilla/websocket"
 )
 
@@ -30,6 +31,7 @@ const (
 
 	pendingPollInterval = 5 * time.Second
 	drivePollInterval   = 2 * time.Second
+	progressInterval    = time.Second
 	minBackoff          = 2 * time.Second
 	maxBackoff          = 30 * time.Second
 	requestTimeout      = 10 * time.Second
@@ -187,6 +189,8 @@ func (l *Link) session(ctx context.Context) error {
 			}
 		case "eject":
 			go l.eject(incoming.Drive)
+		case "scan":
+			go l.scan(ctx, conn, incoming.Drive)
 		}
 	}
 }
@@ -214,6 +218,45 @@ func (l *Link) eject(id string) {
 		}
 	}
 	log.Printf("VID asked to eject %q, which is not an optical drive here", id)
+}
+
+// scan reads the titles of the disc in a drive and tells VID what it found, or why it found nothing.
+func (l *Link) scan(ctx context.Context, conn *websocket.Conn, id string) {
+	result := map[string]any{"type": "scan_result", "drive": id}
+	if !l.hasDrive(id) {
+		log.Printf("VID asked to scan %q, which is not an optical drive here", id)
+		result["error"] = "That is not an optical drive of this computer"
+	} else {
+		log.Printf("scanning %s", id)
+		// MakeMKV reports many times a second: VID gets a change at most once per interval.
+		var lastSent time.Time
+		disc, err := makemkv.Scan(ctx, id, func(p makemkv.Progress) {
+			if time.Since(lastSent) < progressInterval {
+				return
+			}
+			lastSent = time.Now()
+			_ = l.write(conn, map[string]any{"type": "scan_progress", "drive": id, "percent": p.Percent, "stage": p.Stage})
+		})
+		if err != nil {
+			log.Printf("scan of %s failed: %v", id, err)
+			result["error"] = err.Error()
+		} else {
+			log.Printf("scan of %s found %d titles", id, len(disc.Titles))
+			result["disc"] = disc
+		}
+	}
+	if err := l.write(conn, result); err != nil {
+		log.Printf("could not tell VID about the scan: %v", err)
+	}
+}
+
+func (l *Link) hasDrive(id string) bool {
+	for _, drive := range drives.List() {
+		if drive.ID == id && drive.HasDisc {
+			return true
+		}
+	}
+	return false
 }
 
 // reportDrives sends the drives when the connection is up and again whenever something changes.
