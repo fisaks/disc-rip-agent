@@ -36,6 +36,19 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// DISC_RIP_TEMP points the rips at another disk: a disc is 5 to 50 GB.
+	tempDir := os.Getenv("DISC_RIP_TEMP")
+	if tempDir == "" {
+		cacheDir, err := os.UserCacheDir()
+		if err != nil {
+			log.Fatal(err)
+		}
+		tempDir = filepath.Join(cacheDir, "disc-rip-agent", "rips")
+	}
+	// A rip that was running when the agent stopped is of no use: VID forgets it too.
+	if err := os.RemoveAll(tempDir); err != nil {
+		log.Printf("could not clear %s: %v", tempDir, err)
+	}
 	name, err := os.Hostname()
 	if err != nil {
 		name = "unknown"
@@ -43,7 +56,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	agent := &link.Link{Identity: id, Server: server, Name: name, Version: version}
+	agent := &link.Link{Identity: id, Server: server, Name: name, Version: version, TempDir: tempDir}
 	if err := agent.Run(ctx); err != nil {
 		log.Fatal(err)
 	}

@@ -6,9 +6,9 @@ Specific to VID on purpose: it is not a general ripping tool.
 
 ## Status
 
-Steps 4 and 5 of the plan: link with VID, report optical drives and discs, eject, scan a disc. Rip, convert and upload come later.
+Steps 4, 5 and 7 of the plan: link with VID, report optical drives and discs, eject, scan a disc, rip titles to MKV files. Convert and upload come later.
 
-Scanning needs MakeMKV. The agent looks for `makemkvcon64.exe` in `C:\Program Files (x86)\MakeMKV` and `C:\Program Files\MakeMKV`, then on the path. `DISC_RIP_MAKEMKV` points at another copy.
+Scanning and ripping need MakeMKV. The agent looks for `makemkvcon64.exe` in `C:\Program Files (x86)\MakeMKV` and `C:\Program Files\MakeMKV`, then on the path. `DISC_RIP_MAKEMKV` points at another copy.
 
 ## Run
 
@@ -34,4 +34,5 @@ The agent only talks to the VID address it was built for. Its endpoints are unde
 4. The agent sends `{type:"drives", drives:[{id:"E:", hasDisc, label?, title?}]}` when connected and whenever a drive or disc changes. `title` is the Blu-ray's own title from `BDMV/META/DL/bdmt_eng.xml`.
 5. VID can send `{type:"eject", drive:"E:"}`. The agent opens only a drive it found itself.
 6. VID can send `{type:"scan", drive:"E:"}`. The agent runs `makemkvcon64 -r info` (the drive letter is turned into MakeMKV's disc number through its drive list) and answers `{type:"scan_result", drive, disc:{discType, name, titles:[{index, name, durationSeconds, sizeBytes, chapters, sourceFile, streams:[{type, language, codec, channels, size, frameRate}]}]}}`, or `{type:"scan_result", drive, error}`. A scan takes minutes on a Blu-ray. While it runs the agent sends `{type:"scan_progress", drive, percent, stage}` at most once a second (from MakeMKV's PRGV and PRGT/PRGC lines).
-7. Close code 4001 means revoked. Other closes are retried with a growing delay.
+7. VID can send `{type:"rip", drive:"E:", titles:[0,2]}`. The agent runs `makemkvcon64 mkv` once per title, in that order, into `<temp>\<drive letter>\title<N>\` (temp: `DISC_RIP_TEMP`, else `%LocalAppData%\disc-rip-agent\rips`) and sends `{type:"rip_progress", drive, title, percent, stage}` at most once a second. It ends with `{type:"rip_result", drive, files:[{title, sizeBytes}]}` or `{type:"rip_result", drive, error}`; the first failing title stops the rip and nothing of a failed rip is kept. `{type:"rip_cancel", drive}` stops it (the result is still sent). A lost connection stops a running rip too. The temp folder is emptied when the agent starts.
+8. Close code 4001 means revoked. Other closes are retried with a growing delay.

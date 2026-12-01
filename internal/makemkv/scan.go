@@ -63,12 +63,7 @@ func Scan(ctx context.Context, drive string, onProgress func(Progress)) (*Disc, 
 	ctx, cancel := context.WithTimeout(ctx, scanTimeout)
 	defer cancel()
 
-	// The list of drives is how a drive letter becomes MakeMKV's own number for it.
-	drivesOutput, err := run(ctx, nil, exe, "-r", "--cache=1", "info", "disc:9999")
-	if err != nil {
-		return nil, err
-	}
-	index, err := driveIndex(drivesOutput, drive)
+	index, err := discIndex(ctx, exe, drive)
 	if err != nil {
 		return nil, err
 	}
@@ -84,8 +79,27 @@ func Scan(ctx context.Context, drive string, onProgress func(Progress)) (*Disc, 
 	return parseInfo(strings.NewReader(output))
 }
 
+// discIndex turns a drive letter into MakeMKV's own number for the drive, through its list of drives.
+func discIndex(ctx context.Context, exe, drive string) (int, error) {
+	output, err := run(ctx, nil, exe, "-r", "--cache=1", "info", "disc:9999")
+	if err != nil {
+		return 0, err
+	}
+	return driveIndex(output, drive)
+}
+
 // run starts MakeMKV and returns all of its output, calling onLine (when not nil) with each line as it arrives.
 func run(ctx context.Context, onLine func(string), exe string, args ...string) (string, error) {
+	output, err := runExit(ctx, onLine, exe, args...)
+	// MakeMKV exits non-zero when it only found nothing to read; the robot output tells what happened.
+	if err != nil && output == "" {
+		return "", fmt.Errorf("makemkvcon failed: %w", err)
+	}
+	return output, nil
+}
+
+// runExit is run that also returns how MakeMKV ended: nil only for a clean exit.
+func runExit(ctx context.Context, onLine func(string), exe string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, exe, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -104,12 +118,7 @@ func run(ctx context.Context, onLine func(string), exe string, args ...string) (
 			onLine(scanner.Text())
 		}
 	}
-	err = cmd.Wait()
-	// MakeMKV exits non-zero when it only found nothing to read; the robot output tells what happened.
-	if err != nil && all.Len() == 0 {
-		return "", fmt.Errorf("makemkvcon failed: %w", err)
-	}
-	return all.String(), nil
+	return all.String(), cmd.Wait()
 }
 
 // progressReader turns the PRGV (numbers) and PRGT/PRGC (text) lines of the robot output into Progress.

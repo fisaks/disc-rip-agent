@@ -12,7 +12,11 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,8 +53,13 @@ type Link struct {
 	Server  *url.URL
 	Name    string
 	Version string
+	// TempDir is where rips are written. Whatever is in it when the agent starts is not wanted.
+	TempDir string
 
 	token string
+	// rips cancels the rip of each drive that is ripping, by drive id.
+	ripsMu sync.Mutex
+	rips   map[string]context.CancelFunc
 	// writeMu: a WebSocket takes one writer at a time.
 	writeMu sync.Mutex
 }
@@ -61,6 +70,7 @@ type message struct {
 	Token     string `json:"token"`
 	ExpiresAt int64  `json:"expiresAt"`
 	Drive     string `json:"drive"`
+	Titles    []int  `json:"titles"`
 }
 
 // Run registers, waits to be accepted, and stays connected until the context ends or the agent is revoked.
@@ -191,6 +201,10 @@ func (l *Link) session(ctx context.Context) error {
 			go l.eject(incoming.Drive)
 		case "scan":
 			go l.scan(ctx, conn, incoming.Drive)
+		case "rip":
+			go l.rip(sessionCtx, conn, incoming.Drive, incoming.Titles)
+		case "rip_cancel":
+			l.cancelRip(incoming.Drive)
 		}
 	}
 }
@@ -247,6 +261,81 @@ func (l *Link) scan(ctx context.Context, conn *websocket.Conn, id string) {
 	}
 	if err := l.write(conn, result); err != nil {
 		log.Printf("could not tell VID about the scan: %v", err)
+	}
+}
+
+// maxRipTitles is far more than a disc has.
+const maxRipTitles = 200
+
+// rip saves the titles VID asks for into the temp folder and tells VID how it went. A connection that is lost stops the rip.
+func (l *Link) rip(ctx context.Context, conn *websocket.Conn, id string, titles []int) {
+	result := map[string]any{"type": "rip_result", "drive": id}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	switch {
+	case !l.hasDrive(id):
+		log.Printf("VID asked to rip %q, which is not an optical drive here", id)
+		result["error"] = "That is not an optical drive of this computer"
+	case len(titles) == 0 || len(titles) > maxRipTitles || slices.ContainsFunc(titles, func(t int) bool { return t < 0 }):
+		result["error"] = "There are no titles to rip"
+	case !l.startRip(id, cancel):
+		result["error"] = "The drive is ripping already"
+	default:
+		defer l.endRip(id)
+		dir := filepath.Join(l.TempDir, strings.TrimSuffix(id, ":"))
+		_ = os.RemoveAll(dir)
+		log.Printf("ripping titles %v of %s into %s", titles, id, dir)
+		var lastSent time.Time
+		saved, err := makemkv.Rip(ctx, id, titles, dir, func(p makemkv.RipProgress) {
+			if time.Since(lastSent) < progressInterval {
+				return
+			}
+			lastSent = time.Now()
+			_ = l.write(conn, map[string]any{"type": "rip_progress", "drive": id, "title": p.Title, "percent": p.Percent, "stage": p.Stage})
+		})
+		if err != nil {
+			log.Printf("rip of %s failed: %v", id, err)
+			// Nothing of a failed or canceled rip is wanted: the disc is read again anyway.
+			_ = os.RemoveAll(dir)
+			result["error"] = err.Error()
+			if ctx.Err() != nil {
+				result["error"] = "The rip was stopped"
+			}
+		} else {
+			log.Printf("rip of %s saved %d titles", id, len(saved))
+			result["files"] = saved
+		}
+	}
+	if err := l.write(conn, result); err != nil {
+		log.Printf("could not tell VID about the rip: %v", err)
+	}
+}
+
+// startRip reserves the drive for a rip; false when it is ripping already.
+func (l *Link) startRip(id string, cancel context.CancelFunc) bool {
+	l.ripsMu.Lock()
+	defer l.ripsMu.Unlock()
+	if _, busy := l.rips[id]; busy {
+		return false
+	}
+	if l.rips == nil {
+		l.rips = map[string]context.CancelFunc{}
+	}
+	l.rips[id] = cancel
+	return true
+}
+
+func (l *Link) endRip(id string) {
+	l.ripsMu.Lock()
+	defer l.ripsMu.Unlock()
+	delete(l.rips, id)
+}
+
+func (l *Link) cancelRip(id string) {
+	l.ripsMu.Lock()
+	defer l.ripsMu.Unlock()
+	if cancel, ok := l.rips[id]; ok {
+		cancel()
 	}
 }
 
