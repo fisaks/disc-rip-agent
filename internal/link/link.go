@@ -44,7 +44,7 @@ const (
 )
 
 // errRevoked ends the agent: a revoked key can never link again.
-var errRevoked = errors.New("this computer was revoked in VID; delete the key to link it again as a new agent")
+var errRevoked = errors.New("this computer was revoked in VID; run the agent with --reset to link it again as a new agent")
 
 // Link keeps this computer linked to the one VID it was built for.
 type Link struct {

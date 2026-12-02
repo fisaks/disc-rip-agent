@@ -22,7 +22,7 @@ The same by hand:
 
     GOOS=windows go build -ldflags "-X main.version=1.0.0 -X main.vidAddress=http://vid.example:3051" -o disc-rip-agent.exe ./cmd/disc-rip-agent
 
-On the first start the agent makes an Ed25519 key in the user profile (`%AppData%\disc-rip-agent\agent.key`) and registers its public key with VID. It prints its fingerprint. In VID's "Disc ripping" page an admin compares that fingerprint and accepts the computer. To link a computer again after it was revoked, delete the key.
+On the first start the agent makes an Ed25519 key in the user profile (`%AppData%\disc-rip-agent\agent.key`) and registers its public key with VID. It prints its fingerprint. In VID's "Disc ripping" page an admin compares that fingerprint and accepts the computer. To link a computer again after it was revoked, run `disc-rip-agent.exe --reset`: it deletes the key and exits, and the next start registers as a new agent.
 
 ## Protocol with VID
 

@@ -37,9 +37,18 @@ func Load(dir string) (*Identity, error) {
 	}
 	raw, err := base64.StdEncoding.DecodeString(string(encoded))
 	if err != nil || len(raw) != ed25519.PrivateKeySize {
-		return nil, fmt.Errorf("%s is not a valid key: delete it to link this computer again", path)
+		return nil, fmt.Errorf("%s is not a valid key: run the agent with --reset to link this computer again", path)
 	}
 	return fromPrivate(ed25519.PrivateKey(raw))
+}
+
+// Remove deletes the key in dir, so the next start links this computer as a new agent. It reports whether there was a key.
+func Remove(dir string) (bool, error) {
+	err := os.Remove(filepath.Join(dir, keyFile))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func create(dir, path string) (*Identity, error) {

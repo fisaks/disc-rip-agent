@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"net/url"
 	"os"
@@ -19,6 +20,25 @@ var (
 )
 
 func main() {
+	reset := flag.Bool("reset", false, "delete this computer's key and exit: the next start links it as a new agent")
+	flag.Parse()
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		log.Fatal(err)
+	}
+	agentDir := filepath.Join(configDir, "disc-rip-agent")
+	if *reset {
+		removed, err := identity.Remove(agentDir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if removed {
+			log.Print("The key is deleted. Start the agent again to link this computer as a new agent, and revoke the old one in VID.")
+		} else {
+			log.Print("There is no key: this computer is not linked.")
+		}
+		return
+	}
 	// DISC_RIP_VID points a development build at another VID. A release build has its address baked in.
 	address := os.Getenv("DISC_RIP_VID")
 	if address == "" {
@@ -28,11 +48,7 @@ func main() {
 	if err != nil || server.Host == "" {
 		log.Fatalf("no VID address: build with -X main.vidAddress=http://host:3051 or set DISC_RIP_VID (got %q)", address)
 	}
-	configDir, err := os.UserConfigDir()
-	if err != nil {
-		log.Fatal(err)
-	}
-	id, err := identity.Load(filepath.Join(configDir, "disc-rip-agent"))
+	id, err := identity.Load(agentDir)
 	if err != nil {
 		log.Fatal(err)
 	}
