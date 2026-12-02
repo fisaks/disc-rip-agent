@@ -95,3 +95,14 @@ func TestConvertReportsProgressAndFails(t *testing.T) {
 	}
 	t.Log(err)
 }
+
+func TestParseHexDump(t *testing.T) {
+	dump := "extradata=\n00000000: 2320 566f 6253 7562 2069 6e64 6578 2066  # VobSub index f\n00000010: 696c 65                                  ile\n"
+	got, err := parseHexDump(dump)
+	if err != nil || string(got) != "# VobSub index file" {
+		t.Fatalf("got %q %v", got, err)
+	}
+	if _, err := parseHexDump("extradata=\n"); err == nil {
+		t.Fatal("no dump is an error")
+	}
+}
