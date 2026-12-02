@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strconv"
@@ -105,6 +106,8 @@ func runExit(ctx context.Context, onLine func(string), exe string, args ...strin
 	if err != nil {
 		return "", err
 	}
+	log.Printf("running: %s", cmd.String())
+	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("makemkvcon failed: %w", err)
 	}
@@ -118,7 +121,9 @@ func runExit(ctx context.Context, onLine func(string), exe string, args ...strin
 			onLine(scanner.Text())
 		}
 	}
-	return all.String(), cmd.Wait()
+	err = cmd.Wait()
+	log.Printf("makemkvcon ended after %s: %v", time.Since(started).Round(time.Second), err)
+	return all.String(), err
 }
 
 // progressReader turns the PRGV (numbers) and PRGT/PRGC (text) lines of the robot output into Progress.

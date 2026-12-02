@@ -11,6 +11,7 @@ import (
 
 	"github.com/fisaks/disc-rip-agent/internal/identity"
 	"github.com/fisaks/disc-rip-agent/internal/link"
+	"github.com/fisaks/disc-rip-agent/internal/work"
 )
 
 // Set at build time: -ldflags "-X main.version=1.0.0 -X main.vidAddress=http://vid.example:3051"
@@ -61,9 +62,10 @@ func main() {
 		}
 		tempDir = filepath.Join(cacheDir, "disc-rip-agent", "rips")
 	}
-	// A rip that was running when the agent stopped is of no use: VID forgets it too.
-	if err := os.RemoveAll(tempDir); err != nil {
-		log.Printf("could not clear %s: %v", tempDir, err)
+	// What was saved stays: titles that are complete are converted without the disc. A title that was half written is dropped.
+	store, err := work.Open(tempDir)
+	if err != nil {
+		log.Fatalf("cannot use %s: %v", tempDir, err)
 	}
 	name, err := os.Hostname()
 	if err != nil {
@@ -72,7 +74,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	agent := &link.Link{Identity: id, Server: server, Name: name, Version: version, TempDir: tempDir}
+	agent := &link.Link{Identity: id, Server: server, Name: name, Version: version, Work: store}
 	if err := agent.Run(ctx); err != nil {
 		log.Fatal(err)
 	}

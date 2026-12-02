@@ -12,17 +12,17 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/fisaks/disc-rip-agent/internal/drives"
+	"github.com/fisaks/disc-rip-agent/internal/ffmpeg"
 	"github.com/fisaks/disc-rip-agent/internal/identity"
 	"github.com/fisaks/disc-rip-agent/internal/makemkv"
+	"github.com/fisaks/disc-rip-agent/internal/work"
 	"github.com/gorilla/websocket"
 )
 
@@ -53,8 +53,8 @@ type Link struct {
 	Server  *url.URL
 	Name    string
 	Version string
-	// TempDir is where rips are written. Whatever is in it when the agent starts is not wanted.
-	TempDir string
+	// Work is what is on the disk: the rips are written in its folder, and it is what VID is told about.
+	Work *work.Store
 
 	token string
 	// rips cancels the rip of each drive that is ripping, by drive id.
@@ -62,6 +62,8 @@ type Link struct {
 	rips   map[string]context.CancelFunc
 	// writeMu: a WebSocket takes one writer at a time.
 	writeMu sync.Mutex
+	// current is the open connection, which a rip that outlives one connection reports to; nil while there is none.
+	current *websocket.Conn
 }
 
 type message struct {
@@ -70,7 +72,10 @@ type message struct {
 	Token     string `json:"token"`
 	ExpiresAt int64  `json:"expiresAt"`
 	Drive     string `json:"drive"`
+	Job       string `json:"job"`
 	Titles    []int  `json:"titles"`
+	// NeedBytes is what the titles take, as far as VID knows: the rip is refused when the disk has less.
+	NeedBytes int64 `json:"needBytes"`
 }
 
 // Run registers, waits to be accepted, and stays connected until the context ends or the agent is revoked.
@@ -178,7 +183,10 @@ func (l *Link) session(ctx context.Context) error {
 
 	sessionCtx, stop := context.WithCancel(ctx)
 	defer stop()
+	l.setCurrent(conn)
+	defer l.clearCurrent(conn)
 	go l.reportDrives(sessionCtx, conn)
+	go l.reportItems(sessionCtx)
 
 	first := true
 	for {
@@ -202,7 +210,7 @@ func (l *Link) session(ctx context.Context) error {
 		case "scan":
 			go l.scan(ctx, conn, incoming.Drive)
 		case "rip":
-			go l.rip(sessionCtx, conn, incoming.Drive, incoming.Titles)
+			go l.rip(ctx, incoming.Drive, incoming.Job, incoming.Titles, incoming.NeedBytes)
 		case "rip_cancel":
 			l.cancelRip(incoming.Drive)
 		}
@@ -267,8 +275,14 @@ func (l *Link) scan(ctx context.Context, conn *websocket.Conn, id string) {
 // maxRipTitles is far more than a disc has.
 const maxRipTitles = 200
 
-// rip saves the titles VID asks for into the temp folder and tells VID how it went. A connection that is lost stops the rip.
-func (l *Link) rip(ctx context.Context, conn *websocket.Conn, id string, titles []int) {
+// spaceMargin is kept free beyond what the titles take: 1 GB (1 024 MB).
+const spaceMargin = 1 << 30
+
+var jobPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// rip saves the titles VID asks for into the folder of the job and tells VID how it went. It does not stop when the connection is lost:
+// what it saves is in the manifest, and VID is told when the agent connects again.
+func (l *Link) rip(ctx context.Context, id string, job string, titles []int, needBytes int64) {
 	result := map[string]any{"type": "rip_result", "drive": id}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -276,39 +290,72 @@ func (l *Link) rip(ctx context.Context, conn *websocket.Conn, id string, titles 
 	case !l.hasDrive(id):
 		log.Printf("VID asked to rip %q, which is not an optical drive here", id)
 		result["error"] = "That is not an optical drive of this computer"
-	case len(titles) == 0 || len(titles) > maxRipTitles || slices.ContainsFunc(titles, func(t int) bool { return t < 0 }):
+	case !jobPattern.MatchString(job) || len(titles) == 0 || len(titles) > maxRipTitles || slices.ContainsFunc(titles, func(t int) bool { return t < 0 }):
 		result["error"] = "There are no titles to rip"
 	case !l.startRip(id, cancel):
 		result["error"] = "The drive is ripping already"
 	default:
 		defer l.endRip(id)
-		dir := filepath.Join(l.TempDir, strings.TrimSuffix(id, ":"))
-		_ = os.RemoveAll(dir)
-		log.Printf("ripping titles %v of %s into %s", titles, id, dir)
-		var lastSent time.Time
-		saved, err := makemkv.Rip(ctx, id, titles, dir, func(p makemkv.RipProgress) {
-			if time.Since(lastSent) < progressInterval {
-				return
-			}
-			lastSent = time.Now()
-			_ = l.write(conn, map[string]any{"type": "rip_progress", "drive": id, "title": p.Title, "percent": p.Percent, "stage": p.Stage})
-		})
-		if err != nil {
-			log.Printf("rip of %s failed: %v", id, err)
-			// Nothing of a failed or canceled rip is wanted: the disc is read again anyway.
-			_ = os.RemoveAll(dir)
-			result["error"] = err.Error()
-			if ctx.Err() != nil {
-				result["error"] = "The rip was stopped"
-			}
-		} else {
-			log.Printf("rip of %s saved %d titles", id, len(saved))
-			result["files"] = saved
-		}
+		l.ripTitles(ctx, id, job, titles, needBytes, result)
 	}
-	if err := l.write(conn, result); err != nil {
+	if err := l.send(result); err != nil {
 		log.Printf("could not tell VID about the rip: %v", err)
 	}
+}
+
+// ripTitles does the work of a rip and puts how it went in result.
+func (l *Link) ripTitles(ctx context.Context, id, job string, titles []int, needBytes int64, result map[string]any) {
+	if _, err := ffmpeg.Locate("ffprobe"); err != nil {
+		result["error"] = err.Error()
+		return
+	}
+	if free, err := l.Work.FreeBytes(); err == nil && needBytes > 0 && free < uint64(needBytes)+spaceMargin {
+		result["error"] = fmt.Sprintf("There is not enough room on this computer: %d GB are needed, %d GB are free", (uint64(needBytes)+spaceMargin)>>30, free>>30)
+		return
+	}
+	if err := l.Work.Begin(job, titles); err != nil {
+		result["error"] = err.Error()
+		return
+	}
+	dir := l.Work.JobDir(job)
+	log.Printf("ripping titles %v of %s into %s", titles, id, dir)
+	var lastSent time.Time
+	saved, err := makemkv.Rip(ctx, id, titles, dir, func(p makemkv.RipProgress) {
+		if time.Since(lastSent) < progressInterval {
+			return
+		}
+		lastSent = time.Now()
+		_ = l.send(map[string]any{"type": "rip_progress", "drive": id, "title": p.Title, "percent": p.Percent, "stage": p.Stage})
+	}, func(title makemkv.Ripped) { l.titleSaved(ctx, id, job, title) })
+	if err != nil {
+		log.Printf("rip of %s failed: %v", id, err)
+		result["error"] = err.Error()
+		if ctx.Err() != nil {
+			// Stopping a rip stops the ripping: the titles it had saved stay, the others are dropped.
+			result["error"] = "The rip was stopped"
+			_ = l.Work.RemoveUnsaved(job, titles)
+		} else {
+			l.Work.FailRipping(job, err.Error())
+		}
+		return
+	}
+	log.Printf("rip of %s saved %d titles", id, len(saved))
+	result["files"] = saved
+}
+
+// titleSaved reads the MKV that MakeMKV finished and tells VID, so that its conversion can start while the next title is ripped.
+func (l *Link) titleSaved(ctx context.Context, drive, job string, title makemkv.Ripped) {
+	probe, err := ffmpeg.Probe(ctx, title.Path)
+	if err != nil {
+		log.Printf("title %d of %s: %v", title.Title, job, err)
+		_ = l.Work.Fail(job, title.Title, err.Error())
+		return
+	}
+	if err := l.Work.Saved(job, title.Title, title.Path, title.SizeBytes, probe); err != nil {
+		log.Printf("could not record title %d of %s: %v", title.Title, job, err)
+		return
+	}
+	_ = l.send(map[string]any{"type": "rip_title_saved", "drive": drive, "job": job, "title": title.Title, "sizeBytes": title.SizeBytes, "probe": probe})
 }
 
 // startRip reserves the drive for a rip; false when it is ripping already.
@@ -348,6 +395,24 @@ func (l *Link) hasDrive(id string) bool {
 	return false
 }
 
+// reportItems tells VID what is on this computer when the connection is up and again whenever it changes. VID takes the list as the truth
+// about the files, so it also finds out about what happened while it was not connected.
+func (l *Link) reportItems(ctx context.Context) {
+	var sent uint64
+	first := true
+	for {
+		if version := l.Work.Version(); first || version != sent {
+			if err := l.send(map[string]any{"type": "items", "items": l.Work.Report()}); err != nil {
+				return
+			}
+			first, sent = false, version
+		}
+		if !sleep(ctx, drivePollInterval) {
+			return
+		}
+	}
+}
+
 // reportDrives sends the drives when the connection is up and again whenever something changes.
 func (l *Link) reportDrives(ctx context.Context, conn *websocket.Conn) {
 	var sent []drives.Drive
@@ -380,6 +445,30 @@ func describe(drive drives.Drive) string {
 		return fmt.Sprintf("%s (%s)", drive.Title, drive.Label)
 	default:
 		return drive.Label
+	}
+}
+
+// send writes to the connection that is open now; it fails when there is none.
+func (l *Link) send(value any) error {
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
+	if l.current == nil {
+		return errors.New("not connected")
+	}
+	return l.current.WriteJSON(value)
+}
+
+func (l *Link) setCurrent(conn *websocket.Conn) {
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
+	l.current = conn
+}
+
+func (l *Link) clearCurrent(conn *websocket.Conn) {
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
+	if l.current == conn {
+		l.current = nil
 	}
 }
 

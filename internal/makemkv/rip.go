@@ -24,9 +24,9 @@ type RipProgress struct {
 }
 
 // Rip saves the titles of the disc in a drive as MKV files, one MakeMKV run per title so a failed title does not lose the others.
-// Every title gets a folder of its own under dir. onProgress is called whenever MakeMKV reports a change. It stops at the first
-// failure and returns what was saved before it.
-func Rip(ctx context.Context, drive string, titles []int, dir string, onProgress func(RipProgress)) ([]Ripped, error) {
+// Every title gets a folder of its own under dir. onProgress is called whenever MakeMKV reports a change, onSaved when a title is
+// complete. It stops at the first failure and returns what was saved before it; what was written of the failed title is removed.
+func Rip(ctx context.Context, drive string, titles []int, dir string, onProgress func(RipProgress), onSaved func(Ripped)) ([]Ripped, error) {
 	exe, err := locate()
 	if err != nil {
 		return nil, err
@@ -43,25 +43,47 @@ func Rip(ctx context.Context, drive string, titles []int, dir string, onProgress
 		}
 		var progress progressReader
 		var messages []string
+		saving := false
 		output, err := runExit(ctx, func(line string) {
 			if message, ok := messageText(line); ok {
 				messages = append(messages, message)
 				log.Printf("makemkv: %s", message)
+				saving = saving || isSaving(message)
 			}
 			if p, changed := progress.line(line); changed {
+				// Before the title is being saved MakeMKV counts its own preparation (opening the disc, about 50 s), which then starts
+				// over at 0: that part is shown as 0 %.
+				if !saving && isSaving(p.Stage) {
+					saving = true
+					log.Printf("makemkv: saving title %d begins", title)
+				}
+				if !saving {
+					p.Percent = 0
+				}
 				onProgress(RipProgress{Title: title, Progress: p})
 			}
 		}, exe, "-r", "--progress=-same", "--cache=1024", "--minlength=0", "mkv", fmt.Sprintf("disc:%d", index), fmt.Sprint(title), folder)
+		file, size, found := findMKV(folder)
+		if ctx.Err() != nil || err != nil || !found {
+			_ = os.RemoveAll(folder)
+		}
 		if ctx.Err() != nil {
 			return saved, ctx.Err()
 		}
-		file, size, found := findMKV(folder)
 		if err != nil || !found {
 			return saved, fmt.Errorf("title %d was not saved: %s", title, failureText(err, messages, output))
 		}
-		saved = append(saved, Ripped{Title: title, Path: file, SizeBytes: size})
+		ripped := Ripped{Title: title, Path: file, SizeBytes: size}
+		saved = append(saved, ripped)
+		onSaved(ripped)
 	}
 	return saved, nil
+}
+
+// isSaving tells from the text MakeMKV prints (a stage name or a message) that it has begun to save the title: "Saving to MKV file",
+// "Saving 1 titles into directory ...". Before that it counts its own preparation.
+func isSaving(text string) bool {
+	return strings.HasPrefix(strings.TrimSpace(text), "Saving")
 }
 
 // failureMessages is how many of the last MakeMKV messages a failure shows.

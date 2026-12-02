@@ -19,6 +19,8 @@ case "$*" in
 *disc:9999*) echo 'DRV:0,2,999,12,"BD-RE","DISC","E:"'; exit 0;;
 esac
 title="$7"; dir="$8"
+echo 'PRGT:5017,0,"Opening disc"'
+echo 'PRGV:30,30,100'
 echo 'PRGT:5018,0,"Saving to MKV file"'
 case "$title" in
 1) echo 'PRGV:50,50,100'; echo 'PRGV:100,100,100'; echo data > "$dir/title_t01.mkv"; exit 0;;
@@ -37,12 +39,26 @@ func TestRipSavesTitlesAndReportsProgress(t *testing.T) {
 	fakeMakeMKV(t)
 	dir := t.TempDir()
 	var last RipProgress
-	saved, err := Rip(context.Background(), "E:", []int{1}, dir, func(p RipProgress) { last = p })
+	var seen []int
+	announced := 0
+	saved, err := Rip(context.Background(), "E:", []int{1}, dir, func(p RipProgress) { last = p; seen = append(seen, p.Percent) }, func(Ripped) { announced++ })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(saved) != 1 || saved[0].Title != 1 || saved[0].SizeBytes == 0 || filepath.Dir(saved[0].Path) != filepath.Join(dir, "title1") {
 		t.Fatalf("unexpected result %+v", saved)
+	}
+	if announced != 1 {
+		t.Fatalf("the saved title should be announced once, got %d", announced)
+	}
+	// The 30 % of opening the disc is shown as 0: the percentage never goes down once the title is being saved.
+	for i, percent := range seen {
+		if percent > 0 && i > 0 && percent < seen[i-1] {
+			t.Fatalf("progress went back: %v", seen)
+		}
+	}
+	if seen[0] != 0 {
+		t.Fatalf("the preparation must not count: %v", seen)
 	}
 	if last.Title != 1 || last.Percent != 100 {
 		t.Fatalf("unexpected progress %+v", last)
@@ -51,7 +67,7 @@ func TestRipSavesTitlesAndReportsProgress(t *testing.T) {
 
 func TestRipStopsAtTheFirstFailureAndKeepsTheMessage(t *testing.T) {
 	fakeMakeMKV(t)
-	saved, err := Rip(context.Background(), "E:", []int{1, 2}, t.TempDir(), func(RipProgress) {})
+	saved, err := Rip(context.Background(), "E:", []int{1, 2}, t.TempDir(), func(RipProgress) {}, func(Ripped) {})
 	if err == nil || err.Error() != "title 2 was not saved: Failed to open the disc | Copy complete. 0 titles saved, 1 failed." {
 		t.Fatalf("unexpected error %v", err)
 	}
@@ -65,7 +81,7 @@ func TestRipStopsWhenCanceled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	_, err := Rip(ctx, "E:", []int{3}, t.TempDir(), func(RipProgress) {})
+	_, err := Rip(ctx, "E:", []int{3}, t.TempDir(), func(RipProgress) {}, func(Ripped) {})
 	if err == nil || time.Since(started) > 10*time.Second {
 		t.Fatalf("the rip should stop at once, err %v after %v", err, time.Since(started))
 	}
