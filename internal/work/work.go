@@ -21,6 +21,10 @@ const (
 	Ripping State = "ripping"
 	// Ripped: the MKV is complete and waits for its conversion.
 	Ripped State = "ripped"
+	// Converting: ffmpeg is making the MP4 from the MKV.
+	Converting State = "converting"
+	// Converted: the MP4 is complete, next to the MKV, and waits to go to VID.
+	Converted State = "converted"
 	// Failed: it was not saved. Only the reason is kept.
 	Failed State = "failed"
 )
@@ -38,6 +42,9 @@ type Item struct {
 	Error string `json:"error,omitempty"`
 	// Probe is what ffprobe said about the MKV.
 	Probe json.RawMessage `json:"probe,omitempty"`
+	// Output is the MP4, and Subtitles are the WebVTT files, once the item is converted.
+	Output    string   `json:"output,omitempty"`
+	Subtitles []string `json:"subtitles,omitempty"`
 }
 
 // Reported is what VID is told of an item: where the files are is the agent's business.
@@ -59,7 +66,7 @@ type Store struct {
 }
 
 // Open reads the manifest of the folder. What was being ripped when the agent stopped has failed (a half-written title is of no use),
-// and folders that no item points at are removed.
+// what was being converted is ripped again (ffmpeg cannot resume; the MKV is still there), and folders that no item points at are removed.
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -85,6 +92,10 @@ func Open(dir string) (*Store, error) {
 			item.State, item.Error, item.File, item.SizeBytes = Failed, "The agent was stopped while it was ripping", "", 0
 		case item.File != "" && !fileExists(item.File):
 			continue
+		case item.State == Converting || (item.State == Converted && !fileExists(item.Output)):
+			item.State = Ripped
+			item.Output, item.Subtitles = "", nil
+			s.removeConverted(item.Job, item.Title)
 		}
 		kept = append(kept, item)
 	}
@@ -128,6 +139,42 @@ func (s *Store) Saved(job string, title int, file string, sizeBytes int64, probe
 	})
 }
 
+// OutputBase is the path the MP4 of a title is written to, without the extension: the subtitle files go next to it.
+func (s *Store) OutputBase(job string, title int) string {
+	return filepath.Join(s.JobDir(job), fmt.Sprintf("title%d", title), "converted")
+}
+
+// Converting records that ffmpeg is making the MP4 of a saved title. It is an error when the title is not saved or is converting already.
+func (s *Store) Converting(job string, title int) (Item, error) {
+	var found Item
+	var waiting bool
+	err := s.update(job, title, func(item *Item) {
+		if waiting = item.State == Ripped; waiting {
+			item.State = Converting
+		}
+		found = *item
+	})
+	if err == nil && !waiting {
+		err = fmt.Errorf("title %d of this job is not waiting for its conversion", title)
+	}
+	return found, err
+}
+
+// Converted records the finished MP4 and the subtitle files.
+func (s *Store) Converted(job string, title int, output string, subtitles []string) error {
+	return s.update(job, title, func(item *Item) {
+		item.State, item.Output, item.Subtitles = Converted, output, subtitles
+	})
+}
+
+// ConvertFailed puts a title back to saved, and removes what was made of the conversion: the MKV is what is kept.
+func (s *Store) ConvertFailed(job string, title int) {
+	_ = s.update(job, title, func(item *Item) {
+		item.State, item.Output, item.Subtitles = Ripped, "", nil
+	})
+	s.removeConverted(job, title)
+}
+
 // Fail records that a title was not saved, and removes what was written of it.
 func (s *Store) Fail(job string, title int, reason string) error {
 	_ = os.RemoveAll(filepath.Join(s.JobDir(job), fmt.Sprintf("title%d", title)))
@@ -149,7 +196,7 @@ func (s *Store) FailRipping(job string, reason string) {
 func (s *Store) RemoveUnsaved(job string, titles []int) error {
 	var unsaved []int
 	for _, item := range s.List() {
-		if item.Job == job && item.State != Ripped && slices.Contains(titles, item.Title) {
+		if item.Job == job && (item.State == Ripping || item.State == Failed) && slices.Contains(titles, item.Title) {
 			unsaved = append(unsaved, item.Title)
 		}
 	}
@@ -249,6 +296,14 @@ func (s *Store) removeUnknownFolders() {
 			}
 		}
 		_ = os.Remove(jobDir)
+	}
+}
+
+// removeConverted deletes the MP4 and the subtitle files of a title, and what is left of one that was not finished.
+func (s *Store) removeConverted(job string, title int) {
+	files, _ := filepath.Glob(s.OutputBase(job, title) + ".*")
+	for _, file := range files {
+		_ = os.Remove(file)
 	}
 }
 

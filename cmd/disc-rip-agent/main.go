@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 
+	"github.com/fisaks/disc-rip-agent/internal/ffmpeg"
 	"github.com/fisaks/disc-rip-agent/internal/identity"
 	"github.com/fisaks/disc-rip-agent/internal/link"
 	"github.com/fisaks/disc-rip-agent/internal/work"
@@ -74,8 +76,21 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	prepareFFmpeg(ctx, filepath.Join(agentDir, "ffmpeg"))
 	agent := &link.Link{Identity: id, Server: server, Name: name, Version: version, Work: store}
 	if err := agent.Run(ctx); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// prepareFFmpeg makes sure there is an FFmpeg to use: on Windows one that is not found is downloaded (the pinned version) into the agent's
+// folder. Elsewhere it has to be installed. What it finds is logged, to see what the computer can do.
+func prepareFFmpeg(ctx context.Context, dir string) {
+	ffmpeg.Home = dir
+	if _, err := ffmpeg.Locate("ffmpeg"); err != nil && runtime.GOOS == "windows" {
+		if err := ffmpeg.Pinned.Install(ctx, dir); err != nil {
+			log.Printf("could not download FFmpeg: %v", err)
+		}
+	}
+	log.Printf("%d cores, %s", runtime.NumCPU(), ffmpeg.Describe(ctx))
 }

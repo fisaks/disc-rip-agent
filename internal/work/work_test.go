@@ -120,3 +120,60 @@ func TestRemoveDeletesFilesAndItems(t *testing.T) {
 		t.Fatal("file and item should be gone")
 	}
 }
+
+func TestRestartConvertsAgainWhatWasBeingConverted(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir)
+	for _, title := range []int{1, 2} {
+		if err := s.Begin(job, []int{title}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Saved(job, title, write(t, s, title), 4, []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Converting(job, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Converting(job, 1); err == nil {
+		t.Fatal("a title that is converting cannot start again")
+	}
+	partial := s.OutputBase(job, 1) + ".mp4"
+	os.WriteFile(partial, []byte("half"), 0o600)
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(partial); err == nil {
+		t.Fatal("the half-made MP4 must go")
+	}
+	for _, item := range reopened.List() {
+		if item.State != Ripped || item.File == "" {
+			t.Fatalf("both titles are saved again: %+v", item)
+		}
+	}
+
+	// A finished MP4 survives a restart; if it is gone the title is converted again.
+	if _, err := reopened.Converting(job, 2); err != nil {
+		t.Fatal(err)
+	}
+	mp4 := reopened.OutputBase(job, 2) + ".mp4"
+	os.WriteFile(mp4, []byte("done"), 0o600)
+	if err := reopened.Converted(job, 2, mp4, nil); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := Open(dir)
+	for _, item := range again.List() {
+		if item.Title == 2 && (item.State != Converted || item.Output != mp4) {
+			t.Fatalf("a finished MP4 stays: %+v", item)
+		}
+	}
+	os.Remove(mp4)
+	last, _ := Open(dir)
+	for _, item := range last.List() {
+		if item.Title == 2 && item.State != Ripped {
+			t.Fatalf("a missing MP4 means ripped: %+v", item)
+		}
+	}
+}

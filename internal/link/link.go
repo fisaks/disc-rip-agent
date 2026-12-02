@@ -62,6 +62,8 @@ type Link struct {
 	rips   map[string]context.CancelFunc
 	// writeMu: a WebSocket takes one writer at a time.
 	writeMu sync.Mutex
+	// converting is set while ffmpeg runs: one conversion at a time, whatever VID asks.
+	converting bool
 	// current is the open connection, which a rip that outlives one connection reports to; nil while there is none.
 	current *websocket.Conn
 }
@@ -74,8 +76,19 @@ type message struct {
 	Drive     string `json:"drive"`
 	Job       string `json:"job"`
 	Titles    []int  `json:"titles"`
+	// Title is the one title of a convert message.
+	Title int `json:"title"`
 	// NeedBytes is what the titles take, as far as VID knows: the rip is refused when the disk has less.
 	NeedBytes int64 `json:"needBytes"`
+	// What a convert message carries: the arguments of ffmpeg for the MP4 and for each subtitle file, and the length of the film.
+	FfmpegArgs     []string `json:"ffmpegArgs"`
+	SubtitleTracks []struct {
+		Suffix     string   `json:"suffix"`
+		FfmpegArgs []string `json:"ffmpegArgs"`
+	} `json:"subtitleTracks"`
+	Expected struct {
+		DurationSeconds float64 `json:"durationSeconds"`
+	} `json:"expected"`
 }
 
 // Run registers, waits to be accepted, and stays connected until the context ends or the agent is revoked.
@@ -213,6 +226,8 @@ func (l *Link) session(ctx context.Context) error {
 			go l.rip(ctx, incoming.Drive, incoming.Job, incoming.Titles, incoming.NeedBytes)
 		case "rip_cancel":
 			l.cancelRip(incoming.Drive)
+		case "convert":
+			go l.convert(ctx, incoming)
 		}
 	}
 }
@@ -356,6 +371,79 @@ func (l *Link) titleSaved(ctx context.Context, drive, job string, title makemkv.
 		return
 	}
 	_ = l.send(map[string]any{"type": "rip_title_saved", "drive": drive, "job": job, "title": title.Title, "sizeBytes": title.SizeBytes, "probe": probe})
+}
+
+// subtitleSuffix is what the end of a subtitle file name may be: VID chooses it, and it must not reach outside the folder of the title.
+var subtitleSuffix = regexp.MustCompile(`^\.[A-Za-z0-9_-]{1,20}\.vtt$`)
+
+// convert makes the MP4 (and the subtitle files) of a saved title and tells VID how it went. Like the rip it does not stop when the connection
+// is lost: the item in the manifest says what happened, and VID is told when the agent connects again. A failure keeps the MKV.
+func (l *Link) convert(ctx context.Context, request message) {
+	result := map[string]any{"type": "convert_result", "job": request.Job, "title": request.Title}
+	if err := l.makeMP4(ctx, request); err != nil {
+		log.Printf("conversion of title %d of %s failed: %v", request.Title, request.Job, err)
+		result["error"] = err.Error()
+	}
+	if err := l.send(result); err != nil {
+		log.Printf("could not tell VID about the conversion: %v", err)
+	}
+}
+
+func (l *Link) makeMP4(ctx context.Context, request message) error {
+	if !jobPattern.MatchString(request.Job) {
+		return errors.New("That is not a job of this agent")
+	}
+	for _, track := range request.SubtitleTracks {
+		if !subtitleSuffix.MatchString(track.Suffix) {
+			return fmt.Errorf("%q is not a name for a subtitle file", track.Suffix)
+		}
+	}
+	if !l.startConvert() {
+		return errors.New("The agent is converting another title")
+	}
+	defer l.endConvert()
+	item, err := l.Work.Converting(request.Job, request.Title)
+	if err != nil {
+		return err
+	}
+	base := l.Work.OutputBase(request.Job, request.Title)
+	output := base + ".mp4"
+	var lastSent time.Time
+	err = ffmpeg.Convert(ctx, request.FfmpegArgs, item.File, output, request.Expected.DurationSeconds, func(percent float64) {
+		if time.Since(lastSent) < progressInterval {
+			return
+		}
+		lastSent = time.Now()
+		_ = l.send(map[string]any{"type": "convert_progress", "job": request.Job, "title": request.Title, "percent": percent})
+	})
+	subtitles := []string{}
+	for _, track := range request.SubtitleTracks {
+		if err != nil {
+			break
+		}
+		file := base + track.Suffix
+		subtitles = append(subtitles, file)
+		err = ffmpeg.Convert(ctx, track.FfmpegArgs, item.File, file, 0, func(float64) {})
+	}
+	if err != nil {
+		l.Work.ConvertFailed(request.Job, request.Title)
+		return err
+	}
+	return l.Work.Converted(request.Job, request.Title, output, subtitles)
+}
+
+func (l *Link) startConvert() bool {
+	l.ripsMu.Lock()
+	defer l.ripsMu.Unlock()
+	busy := l.converting
+	l.converting = true
+	return !busy
+}
+
+func (l *Link) endConvert() {
+	l.ripsMu.Lock()
+	defer l.ripsMu.Unlock()
+	l.converting = false
 }
 
 // startRip reserves the drive for a rip; false when it is ripping already.

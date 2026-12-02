@@ -3,6 +3,7 @@ package link
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -74,5 +75,56 @@ func TestRipRefusesWhenThereIsNoRoom(t *testing.T) {
 	l.ripTitles(context.Background(), "E:", testJob, []int{1}, 1<<60, result)
 	if result["error"] == nil || len(store.List()) != 0 {
 		t.Fatalf("a rip that does not fit must not start: %+v %+v", result, store.List())
+	}
+}
+
+func TestConvertMakesTheMP4AndKeepsTheMKVOnFailure(t *testing.T) {
+	ffmpegExe, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("no ffmpeg")
+	}
+	t.Setenv("DISC_RIP_FFMPEG", filepath.Dir(ffmpegExe))
+	store, _ := work.Open(t.TempDir())
+	if err := store.Begin(testJob, []int{1}); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(store.JobDir(testJob), "title1")
+	os.MkdirAll(folder, 0o700)
+	source := filepath.Join(folder, "t.mkv")
+	if out, err := exec.Command(ffmpegExe, "-v", "error", "-f", "lavfi", "-i", "testsrc=d=2:s=160x120:r=10", "-f", "lavfi", "-i", "sine=d=2", "-shortest", source).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	store.Saved(testJob, 1, source, 1, []byte(`{}`))
+	l := &Link{Work: store}
+
+	bad := message{Job: testJob, Title: 1, FfmpegArgs: []string{"-i", "{input}", "-map", "0:s:5", "{output}"}}
+	if err := l.makeMP4(context.Background(), bad); err == nil {
+		t.Fatal("a bad map must fail")
+	}
+	if item := store.List()[0]; item.State != work.Ripped {
+		t.Fatalf("a failed conversion leaves the title saved: %+v", item)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatal("the MKV stays")
+	}
+
+	good := message{Job: testJob, Title: 1, FfmpegArgs: []string{"-i", "{input}", "-c:v", "libx264", "-c:a", "aac", "{output}"}}
+	good.SubtitleTracks = append(good.SubtitleTracks, struct {
+		Suffix     string   `json:"suffix"`
+		FfmpegArgs []string `json:"ffmpegArgs"`
+	}{Suffix: "../evil.vtt"})
+	if err := l.makeMP4(context.Background(), good); err == nil {
+		t.Fatal("a suffix that leaves the folder is refused")
+	}
+	good.SubtitleTracks = nil
+	if err := l.makeMP4(context.Background(), good); err != nil {
+		t.Fatal(err)
+	}
+	item := store.List()[0]
+	if item.State != work.Converted || item.Output == "" {
+		t.Fatalf("converted: %+v", item)
+	}
+	if _, err := os.Stat(item.Output); err != nil {
+		t.Fatal(err)
 	}
 }

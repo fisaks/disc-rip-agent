@@ -8,7 +8,7 @@ Specific to VID on purpose: it is not a general ripping tool.
 
 Link with VID, report optical drives and discs, eject, scan a disc, rip titles to MKV files that stay on this computer, and tell VID what is on the disk. Convert and upload come later.
 
-Ripping needs `ffprobe` (FFmpeg) too: on the path, or in the folder `DISC_RIP_FFMPEG` points at.
+Ripping and converting need FFmpeg (`ffprobe` and `ffmpeg`): in the folder `DISC_RIP_FFMPEG` points at, or on the path. On Windows, when it is not found, the agent downloads a pinned version (checksum checked) into its own folder on the first start. The MKV of a title is converted to an MP4 next to it when VID asks; a conversion that was running when the agent stopped starts again from the MKV.
 
 Scanning and ripping need MakeMKV. The agent looks for `makemkvcon64.exe` in `C:\Program Files (x86)\MakeMKV` and `C:\Program Files\MakeMKV`, then on the path. `DISC_RIP_MAKEMKV` points at another copy.
 

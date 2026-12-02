@@ -1,4 +1,4 @@
-// Package ffmpeg runs ffprobe, and later ffmpeg, for the files the agent has saved.
+// Package ffmpeg runs ffprobe and ffmpeg for the files the agent has saved.
 package ffmpeg
 
 import (
@@ -15,7 +15,11 @@ import (
 // probeTimeout: reading the headers of a file takes a second or two, even for a 40 GB MKV.
 const probeTimeout = 2 * time.Minute
 
-// Locate finds a tool of FFmpeg ("ffprobe"). DISC_RIP_FFMPEG is a folder with the tools in it; without it they are looked for on the path.
+// Home is the folder of the FFmpeg the agent downloaded itself; empty when it does not.
+var Home string
+
+// Locate finds a tool of FFmpeg ("ffprobe", "ffmpeg"). DISC_RIP_FFMPEG is a folder with the tools in it; without it they are looked for in
+// the agent's own download and then on the path.
 func Locate(tool string) (string, error) {
 	if dir := os.Getenv("DISC_RIP_FFMPEG"); dir != "" {
 		found, err := exec.LookPath(filepath.Join(dir, tool))
@@ -23,6 +27,11 @@ func Locate(tool string) (string, error) {
 			return "", fmt.Errorf("%s is not in DISC_RIP_FFMPEG (%s)", tool, dir)
 		}
 		return found, nil
+	}
+	if Home != "" {
+		if found, err := exec.LookPath(filepath.Join(Home, tool)); err == nil {
+			return found, nil
+		}
 	}
 	found, err := exec.LookPath(tool)
 	if err != nil {
