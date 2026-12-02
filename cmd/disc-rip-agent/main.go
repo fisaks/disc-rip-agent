@@ -13,6 +13,7 @@ import (
 	"github.com/fisaks/disc-rip-agent/internal/ffmpeg"
 	"github.com/fisaks/disc-rip-agent/internal/identity"
 	"github.com/fisaks/disc-rip-agent/internal/link"
+	"github.com/fisaks/disc-rip-agent/internal/tesseract"
 	"github.com/fisaks/disc-rip-agent/internal/work"
 )
 
@@ -77,6 +78,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	prepareFFmpeg(ctx, filepath.Join(agentDir, "ffmpeg"))
+	prepareTesseract(ctx, filepath.Join(agentDir, "tesseract"), filepath.Join(agentDir, "tessdata"))
 	agent := &link.Link{Identity: id, Server: server, Name: name, Version: version, Work: store}
 	if err := agent.Run(ctx); err != nil {
 		log.Fatal(err)
@@ -93,4 +95,27 @@ func prepareFFmpeg(ctx context.Context, dir string) {
 		}
 	}
 	log.Printf("%d cores, %s", runtime.NumCPU(), ffmpeg.Describe(ctx))
+}
+
+// prepareTesseract does for the OCR program what prepareFFmpeg does for FFmpeg: on Windows one that is not found is installed (the pinned
+// version) into the agent's folder, together with the language data of the subtitle languages the agent reads.
+func prepareTesseract(ctx context.Context, dir, dataDir string) {
+	tesseract.Home = dir
+	tesseract.Data = dataDir
+	if runtime.GOOS != "windows" {
+		return
+	}
+	if _, err := tesseract.Locate(); err != nil {
+		if err := tesseract.Pinned.Install(ctx, dir); err != nil {
+			log.Printf("could not install Tesseract: %v", err)
+			return
+		}
+	}
+	languages := make([]string, 0, len(tesseract.Languages))
+	for language := range tesseract.Languages {
+		languages = append(languages, language)
+	}
+	if err := tesseract.InstallData(ctx, dataDir, languages); err != nil {
+		log.Printf("could not download the language data for Tesseract: %v", err)
+	}
 }
