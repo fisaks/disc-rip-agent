@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -160,9 +161,14 @@ func (r *progressReader) line(line string) (Progress, bool) {
 func locate() (string, error) {
 	candidates := []string{
 		os.Getenv("DISC_RIP_MAKEMKV"),
+	}
+	if Home != "" {
+		candidates = append(candidates, filepath.Join(Home, programName))
+	}
+	candidates = append(candidates,
 		`C:\Program Files (x86)\MakeMKV\makemkvcon64.exe`,
 		`C:\Program Files\MakeMKV\makemkvcon64.exe`,
-	}
+	)
 	for _, path := range candidates {
 		if path == "" {
 			continue

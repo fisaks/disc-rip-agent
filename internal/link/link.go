@@ -57,6 +57,9 @@ type Link struct {
 	Version string
 	// Work is what is on the disk: the rips are written in its folder, and it is what VID is told about.
 	Work *work.Store
+	// Executable is this program's file. When it is set the agent replaces it with the build VID has when that differs, and calls Restart.
+	Executable string
+	Restart    func(executable string)
 
 	token string
 	// rips cancels the rip of each drive that is ripping, by drive id.
@@ -237,6 +240,9 @@ func (l *Link) session(ctx context.Context) error {
 			if first {
 				first = false
 				l.confirmLink(ctx)
+				if l.Executable != "" && l.Restart != nil {
+					go l.updateLoop(sessionCtx)
+				}
 			}
 		case "eject":
 			go l.eject(incoming.Drive)

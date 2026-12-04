@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -13,6 +14,8 @@ import (
 	"github.com/fisaks/disc-rip-agent/internal/ffmpeg"
 	"github.com/fisaks/disc-rip-agent/internal/identity"
 	"github.com/fisaks/disc-rip-agent/internal/link"
+	"github.com/fisaks/disc-rip-agent/internal/makemkv"
+	"github.com/fisaks/disc-rip-agent/internal/selfupdate"
 	"github.com/fisaks/disc-rip-agent/internal/tesseract"
 	"github.com/fisaks/disc-rip-agent/internal/work"
 )
@@ -78,8 +81,28 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	prepareFFmpeg(ctx, filepath.Join(agentDir, "ffmpeg"))
+	prepareMakeMKV(ctx, filepath.Join(agentDir, "makemkv"))
 	prepareTesseract(ctx, filepath.Join(agentDir, "tesseract"), filepath.Join(agentDir, "tessdata"))
 	agent := &link.Link{Identity: id, Server: server, Name: name, Version: version, Work: store}
+	// Only the installed program replaces itself: a build that is run from a development folder (DISC_RIP_NO_UPDATE) or on another system does not.
+	if runtime.GOOS == "windows" && os.Getenv("DISC_RIP_NO_UPDATE") == "" {
+		if exe, err := os.Executable(); err == nil {
+			selfupdate.CleanUp(exe)
+			agent.Executable = exe
+			agent.Restart = func(exe string) {
+				// The new program takes over this console; this one ends so that the two never work at the same time.
+				next := exec.Command(exe, os.Args[1:]...)
+				next.Stdout, next.Stderr, next.Stdin = os.Stdout, os.Stderr, os.Stdin
+				if err := next.Start(); err != nil {
+					log.Printf("could not start the new version, start the agent again by hand: %v", err)
+				}
+				stop()
+			}
+		}
+	}
+	if runtime.GOOS == "windows" {
+		go makemkv.KeepCurrent(ctx, func() bool { return !agent.Busy() })
+	}
 	if err := agent.Run(ctx); err != nil {
 		log.Fatal(err)
 	}
@@ -95,6 +118,17 @@ func prepareFFmpeg(ctx context.Context, dir string) {
 		}
 	}
 	log.Printf("%d cores, %s", runtime.NumCPU(), ffmpeg.Describe(ctx))
+}
+
+// prepareMakeMKV installs MakeMKV into the agent's folder on Windows when the computer has none. The key is entered by hand in MakeMKV.
+func prepareMakeMKV(ctx context.Context, dir string) {
+	makemkv.Home = dir
+	if runtime.GOOS != "windows" {
+		return
+	}
+	if err := makemkv.Provision(ctx); err != nil {
+		log.Printf("could not install MakeMKV: %v", err)
+	}
 }
 
 // prepareTesseract does for the OCR program what prepareFFmpeg does for FFmpeg: on Windows one that is not found is installed (the pinned
