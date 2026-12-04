@@ -22,6 +22,8 @@ import (
 	"github.com/fisaks/disc-rip-agent/internal/ffmpeg"
 	"github.com/fisaks/disc-rip-agent/internal/identity"
 	"github.com/fisaks/disc-rip-agent/internal/makemkv"
+	"github.com/fisaks/disc-rip-agent/internal/subtitle"
+	"github.com/fisaks/disc-rip-agent/internal/tesseract"
 	"github.com/fisaks/disc-rip-agent/internal/work"
 	"github.com/gorilla/websocket"
 )
@@ -68,6 +70,12 @@ type Link struct {
 	current *websocket.Conn
 }
 
+type pictureSubtitle struct {
+	Suffix   string `json:"suffix"`
+	Language string `json:"language"`
+	Stream   int    `json:"stream"`
+}
+
 type message struct {
 	Type      string `json:"type"`
 	Nonce     string `json:"nonce"`
@@ -86,7 +94,9 @@ type message struct {
 		Suffix     string   `json:"suffix"`
 		FfmpegArgs []string `json:"ffmpegArgs"`
 	} `json:"subtitleTracks"`
-	Expected struct {
+	// The picture subtitles (DVD) to read into text: `stream` counts among the subtitle streams of the MKV.
+	PictureSubtitles []pictureSubtitle `json:"pictureSubtitles"`
+	Expected         struct {
 		DurationSeconds float64 `json:"durationSeconds"`
 	} `json:"expected"`
 }
@@ -340,7 +350,12 @@ func (l *Link) ripTitles(ctx context.Context, id, job string, titles []int, need
 			return
 		}
 		lastSent = time.Now()
-		_ = l.send(map[string]any{"type": "rip_progress", "drive": id, "title": p.Title, "percent": p.Percent, "stage": p.Stage})
+		message := map[string]any{"type": "rip_progress", "drive": id, "title": p.Title, "stage": p.Stage}
+		if !p.Preparing {
+			// No percent while the disc is being opened: VID shows a bar that only moves.
+			message["percent"] = p.Percent
+		}
+		_ = l.send(message)
 	}, func(title makemkv.Ripped) { l.titleSaved(ctx, id, job, title) })
 	if err != nil {
 		log.Printf("rip of %s failed: %v", id, err)
@@ -389,6 +404,16 @@ func (l *Link) convert(ctx context.Context, request message) {
 	}
 }
 
+// convertProgress tells VID how far the conversion of a title is: `phase` of `phases` (the MP4 is the first), `stage` names a phase that is
+// not the MP4, percent is of that phase.
+func (l *Link) convertProgress(request message, phase, phases int, percent float64, stage string) {
+	progress := map[string]any{"type": "convert_progress", "job": request.Job, "title": request.Title, "percent": percent, "phase": phase, "phases": phases}
+	if stage != "" {
+		progress["stage"] = stage
+	}
+	_ = l.send(progress)
+}
+
 func (l *Link) makeMP4(ctx context.Context, request message) error {
 	if !jobPattern.MatchString(request.Job) {
 		return errors.New("That is not a job of this agent")
@@ -396,6 +421,11 @@ func (l *Link) makeMP4(ctx context.Context, request message) error {
 	for _, track := range request.SubtitleTracks {
 		if !subtitleSuffix.MatchString(track.Suffix) {
 			return fmt.Errorf("%q is not a name for a subtitle file", track.Suffix)
+		}
+	}
+	for _, track := range request.PictureSubtitles {
+		if !subtitleSuffix.MatchString(track.Suffix) || track.Stream < 0 {
+			return fmt.Errorf("%q (stream %d) is not a picture subtitle of this agent", track.Suffix, track.Stream)
 		}
 	}
 	if !l.startConvert() {
@@ -409,12 +439,13 @@ func (l *Link) makeMP4(ctx context.Context, request message) error {
 	base := l.Work.OutputBase(request.Job, request.Title)
 	output := base + ".mp4"
 	var lastSent time.Time
+	phases := 1 + len(readablePictureSubtitles(request))
 	err = ffmpeg.Convert(ctx, request.FfmpegArgs, item.File, output, request.Expected.DurationSeconds, func(percent float64) {
 		if time.Since(lastSent) < progressInterval {
 			return
 		}
 		lastSent = time.Now()
-		_ = l.send(map[string]any{"type": "convert_progress", "job": request.Job, "title": request.Title, "percent": percent})
+		l.convertProgress(request, 1, phases, percent, "")
 	})
 	subtitles := []string{}
 	for _, track := range request.SubtitleTracks {
@@ -425,11 +456,64 @@ func (l *Link) makeMP4(ctx context.Context, request message) error {
 		subtitles = append(subtitles, file)
 		err = ffmpeg.Convert(ctx, track.FfmpegArgs, item.File, file, 0, func(float64) {})
 	}
+	if err == nil {
+		var more []string
+		more, err = l.readPictureSubtitles(ctx, request, item.File, base, phases)
+		subtitles = append(subtitles, more...)
+	}
 	if err != nil {
 		l.Work.ConvertFailed(request.Job, request.Title)
 		return err
 	}
 	return l.Work.Converted(request.Job, request.Title, output, subtitles)
+}
+
+// readPictureSubtitles reads the picture subtitles of the MKV into WebVTT files next to the MP4 and returns them. A language the agent has no
+// OCR data for is left out (logged); no tesseract at all, or a failure of it, fails the conversion.
+func (l *Link) readPictureSubtitles(ctx context.Context, request message, mkv, base string, phases int) ([]string, error) {
+	var lastSent time.Time
+	var files []string
+	tracks := readablePictureSubtitles(request)
+	if len(tracks) == 0 {
+		return files, nil
+	}
+	exe, err := tesseract.Locate()
+	if err != nil {
+		return nil, err
+	}
+	recognizer := subtitle.Recognizer{Exe: exe, DataDir: tesseract.DataDir()}
+	for i, track := range tracks {
+		file := base + track.Suffix
+		phase := 2 + i
+		stage := "Reading subtitles (" + track.Language + ")"
+		l.convertProgress(request, phase, phases, 0, stage)
+		err := recognizer.ConvertDVD(ctx, mkv, track.Stream, track.Language, file, func(percent float64) {
+			if time.Since(lastSent) < progressInterval {
+				return
+			}
+			lastSent = time.Now()
+			l.convertProgress(request, phase, phases, percent, stage)
+		})
+		if err != nil {
+			return files, fmt.Errorf("subtitles %s: %w", track.Language, err)
+		}
+		files = append(files, file)
+	}
+	return files, nil
+}
+
+// readablePictureSubtitles are the picture subtitles of the request the agent has OCR language data for; for the others it logs that they
+// are not converted.
+func readablePictureSubtitles(request message) []pictureSubtitle {
+	var readable []pictureSubtitle
+	for _, track := range request.PictureSubtitles {
+		if _, ok := tesseract.Languages[track.Language]; !ok {
+			log.Printf("no OCR language data for %q: subtitle stream %d is not converted", track.Language, track.Stream)
+			continue
+		}
+		readable = append(readable, track)
+	}
+	return readable
 }
 
 func (l *Link) startConvert() bool {

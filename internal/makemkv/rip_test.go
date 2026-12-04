@@ -40,8 +40,13 @@ func TestRipSavesTitlesAndReportsProgress(t *testing.T) {
 	dir := t.TempDir()
 	var last RipProgress
 	var seen []int
+	var preparing []bool
 	announced := 0
-	saved, err := Rip(context.Background(), "E:", []int{1}, dir, func(p RipProgress) { last = p; seen = append(seen, p.Percent) }, func(Ripped) { announced++ })
+	saved, err := Rip(context.Background(), "E:", []int{1}, dir, func(p RipProgress) {
+		last = p
+		seen = append(seen, p.Percent)
+		preparing = append(preparing, p.Preparing)
+	}, func(Ripped) { announced++ })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,16 +56,23 @@ func TestRipSavesTitlesAndReportsProgress(t *testing.T) {
 	if announced != 1 {
 		t.Fatalf("the saved title should be announced once, got %d", announced)
 	}
-	// The 30 % of opening the disc is shown as 0: the percentage never goes down once the title is being saved.
-	for i, percent := range seen {
-		if percent > 0 && i > 0 && percent < seen[i-1] {
+	// The opening of the disc is marked as preparation (no percent is sent): once the title is being saved the percentage never goes down.
+	saving := -1
+	for i, prepared := range preparing {
+		if !prepared && saving < 0 {
+			saving = i
+		}
+		if prepared && saving >= 0 {
+			t.Fatalf("preparation after the saving began: %v", preparing)
+		}
+		if saving >= 0 && i > saving && seen[i] < seen[i-1] {
 			t.Fatalf("progress went back: %v", seen)
 		}
 	}
-	if seen[0] != 0 {
-		t.Fatalf("the preparation must not count: %v", seen)
+	if !preparing[0] || saving <= 0 {
+		t.Fatalf("the first progress must be preparation and saving must follow: %v", preparing)
 	}
-	if last.Title != 1 || last.Percent != 100 {
+	if last.Title != 1 || last.Percent != 100 || last.Preparing {
 		t.Fatalf("unexpected progress %+v", last)
 	}
 }

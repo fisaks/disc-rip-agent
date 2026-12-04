@@ -21,6 +21,8 @@ type Ripped struct {
 type RipProgress struct {
 	Title int
 	Progress
+	// Preparing is true until the title is being saved: MakeMKV opens the disc first (about 50 s), and nothing says how far that has come.
+	Preparing bool
 }
 
 // Rip saves the titles of the disc in a drive as MKV files, one MakeMKV run per title so a failed title does not lose the others.
@@ -51,16 +53,12 @@ func Rip(ctx context.Context, drive string, titles []int, dir string, onProgress
 				saving = saving || isSaving(message)
 			}
 			if p, changed := progress.line(line); changed {
-				// Before the title is being saved MakeMKV counts its own preparation (opening the disc, about 50 s), which then starts
-				// over at 0: that part is shown as 0 %.
+				// Before the title is being saved MakeMKV counts its own preparation, which then starts over at 0: not a percent of the title.
 				if !saving && isSaving(p.Stage) {
 					saving = true
 					log.Printf("makemkv: saving title %d begins", title)
 				}
-				if !saving {
-					p.Percent = 0
-				}
-				onProgress(RipProgress{Title: title, Progress: p})
+				onProgress(RipProgress{Title: title, Progress: p, Preparing: !saving})
 			}
 		}, exe, "-r", "--progress=-same", "--cache=1024", "--minlength=0", "mkv", fmt.Sprintf("disc:%d", index), fmt.Sprint(title), folder)
 		file, size, found := findMKV(folder)
