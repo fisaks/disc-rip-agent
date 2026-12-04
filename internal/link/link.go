@@ -66,6 +66,15 @@ type Link struct {
 	writeMu sync.Mutex
 	// converting is set while ffmpeg runs: one conversion at a time, whatever VID asks.
 	converting bool
+	// stopConvert ends the conversion that runs, and says which title it is: VID can ask to stop it.
+	stopConvert  context.CancelFunc
+	convertJob   string
+	convertTitle int
+	// filed marks the items whose files went to VID in this run, so that they are not sent again; `itemReconvert` and `itemRemove` clear it.
+	filedMu sync.Mutex
+	filed   map[string]bool
+	// uploads are the uploads that run, by item: `stopUpload` ends one and waits until it has let go of its files.
+	uploads map[string]*upload
 	// current is the open connection, which a rip that outlives one connection reports to; nil while there is none.
 	current *websocket.Conn
 }
@@ -209,6 +218,7 @@ func (l *Link) session(ctx context.Context) error {
 	defer l.clearCurrent(conn)
 	go l.reportDrives(sessionCtx, conn)
 	go l.reportItems(sessionCtx)
+	go l.reportSpace(sessionCtx)
 	go l.uploadLoop(sessionCtx)
 
 	first := true
@@ -238,8 +248,15 @@ func (l *Link) session(ctx context.Context) error {
 			l.cancelRip(incoming.Drive)
 		case "convert":
 			go l.convert(ctx, incoming)
+		case "convert_cancel":
+			l.convertCancel(incoming)
 		case "item_filed":
 			go l.itemFiled(incoming)
+		case "item_remove":
+			l.itemRemove(incoming)
+		case "item_reconvert":
+			// Not in a goroutine: VID sends `convert` for the title right after it, and that one must find the MP4 gone.
+			l.itemReconvert(incoming)
 		}
 	}
 }
@@ -436,6 +453,9 @@ func (l *Link) makeMP4(ctx context.Context, request message) error {
 		return errors.New("The agent is converting another title")
 	}
 	defer l.endConvert()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	l.setStopConvert(request.Job, request.Title, cancel)
 	item, err := l.Work.Converting(request.Job, request.Title)
 	if err != nil {
 		return err
@@ -532,6 +552,24 @@ func (l *Link) endConvert() {
 	l.ripsMu.Lock()
 	defer l.ripsMu.Unlock()
 	l.converting = false
+	l.stopConvert = nil
+}
+
+func (l *Link) setStopConvert(job string, title int, stop context.CancelFunc) {
+	l.ripsMu.Lock()
+	defer l.ripsMu.Unlock()
+	l.stopConvert, l.convertJob, l.convertTitle = stop, job, title
+}
+
+// convertCancel stops the conversion of the title if it is the one that runs. The conversion then ends like a failed one: its MP4 and
+// subtitle files are deleted and the MKV is kept.
+func (l *Link) convertCancel(request message) {
+	l.ripsMu.Lock()
+	defer l.ripsMu.Unlock()
+	if l.stopConvert != nil && l.convertJob == request.Job && l.convertTitle == request.Title {
+		log.Printf("stopping the conversion of title %d of %s", request.Title, request.Job)
+		l.stopConvert()
+	}
 }
 
 // startRip reserves the drive for a rip; false when it is ripping already.
@@ -584,6 +622,29 @@ func (l *Link) reportItems(ctx context.Context) {
 			first, sent = false, version
 		}
 		if !sleep(ctx, drivePollInterval) {
+			return
+		}
+	}
+}
+
+// spaceInterval is how often the space of the temp folder is looked at while connected: a rip fills it without any change of the list.
+const spaceInterval = 30 * time.Second
+
+// reportSpace tells VID what the temp folder takes and what is free on its disk, when the connection is up and again when it changes.
+func (l *Link) reportSpace(ctx context.Context) {
+	var used int64
+	var free uint64
+	first := true
+	for {
+		currentUsed := l.Work.UsedBytes()
+		currentFree, err := l.Work.FreeBytes()
+		if err == nil && (first || currentUsed != used || currentFree != free) {
+			if err := l.send(map[string]any{"type": "space", "usedBytes": currentUsed, "freeBytes": currentFree}); err != nil {
+				return
+			}
+			first, used, free = false, currentUsed, currentFree
+		}
+		if !sleep(ctx, spaceInterval) {
 			return
 		}
 	}

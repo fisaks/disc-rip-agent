@@ -116,6 +116,21 @@ func (s *Store) FreeBytes() (uint64, error) {
 	return freeBytes(s.dir)
 }
 
+// UsedBytes is what the files in the temp folder take: rips, converted files, everything but the manifest.
+func (s *Store) UsedBytes() int64 {
+	var total int64
+	_ = filepath.WalkDir(s.dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return nil
+		}
+		if info, infoErr := entry.Info(); infoErr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
 // Begin records that the titles are to be ripped. A failed title of the same job is replaced; a saved or ripping one is an error.
 func (s *Store) Begin(job string, titles []int) error {
 	s.mu.Lock()

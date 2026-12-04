@@ -177,3 +177,21 @@ func TestRestartConvertsAgainWhatWasBeingConverted(t *testing.T) {
 		}
 	}
 }
+
+func TestUsedBytesCountsTheFilesButNotTheFolders(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.UsedBytes()
+	file := filepath.Join(s.JobDir("0123456789abcdef0123456789abcdef"), "title1", "a.mkv")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, make([]byte, 1000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.UsedBytes() - before; got != 1000 {
+		t.Fatalf("used grew by %d, want 1000", got)
+	}
+}

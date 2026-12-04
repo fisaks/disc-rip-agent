@@ -80,29 +80,132 @@ type uploadSession struct {
 // while: right after a connection VID may not have taken in the agent's list yet, so it can still say that nothing waits for the file. One
 // that went through waits for VID to say that it is filed (`item_filed`), and only then are its files deleted.
 func (l *Link) uploadLoop(ctx context.Context) {
-	sent := map[string]bool{}
 	retryAt := map[string]time.Time{}
 	for {
 		for _, item := range l.Work.List() {
 			id := fmt.Sprintf("%s/%d", item.Job, item.Title)
-			if item.State != work.Converted || sent[id] || time.Now().Before(retryAt[id]) {
+			if item.State != work.Converted || l.isSent(id) || time.Now().Before(retryAt[id]) {
 				continue
 			}
-			if err := l.uploadItem(ctx, item); err != nil {
+			run := l.startUpload(ctx, id)
+			err := l.uploadItem(run.ctx, item)
+			l.endUpload(id, run)
+			if err != nil {
 				if ctx.Err() != nil {
 					return
+				}
+				if run.ctx.Err() != nil {
+					log.Printf("sending title %d of %s was stopped", item.Title, item.Job)
+					continue
 				}
 				log.Printf("title %d of %s was not sent to VID, trying again in %s: %v", item.Title, item.Job, refusedRetry, err)
 				retryAt[id] = time.Now().Add(refusedRetry)
 				continue
 			}
-			sent[id] = true
+			l.setSent(id, true)
 			log.Printf("title %d of %s is at VID", item.Title, item.Job)
 		}
 		if !sleep(ctx, drivePollInterval) {
 			return
 		}
 	}
+}
+
+// upload is an upload that runs: its context, and a channel that is closed when it has ended.
+type upload struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (l *Link) startUpload(ctx context.Context, id string) *upload {
+	run := &upload{done: make(chan struct{})}
+	run.ctx, run.cancel = context.WithCancel(ctx)
+	l.filedMu.Lock()
+	defer l.filedMu.Unlock()
+	if l.uploads == nil {
+		l.uploads = map[string]*upload{}
+	}
+	l.uploads[id] = run
+	return run
+}
+
+func (l *Link) endUpload(id string, run *upload) {
+	run.cancel()
+	l.filedMu.Lock()
+	delete(l.uploads, id)
+	l.filedMu.Unlock()
+	close(run.done)
+}
+
+// stopUpload ends the upload of the item, if one runs, and returns when it has let go of the files (an open file cannot be deleted on Windows,
+// and it would go on telling VID about progress that is not true any more).
+func (l *Link) stopUpload(id string) {
+	l.filedMu.Lock()
+	run := l.uploads[id]
+	l.filedMu.Unlock()
+	if run != nil {
+		run.cancel()
+		<-run.done
+	}
+}
+
+func (l *Link) isSent(id string) bool {
+	l.filedMu.Lock()
+	defer l.filedMu.Unlock()
+	return l.filed[id]
+}
+
+func (l *Link) setSent(id string, sent bool) {
+	l.filedMu.Lock()
+	defer l.filedMu.Unlock()
+	if l.filed == nil {
+		l.filed = map[string]bool{}
+	}
+	l.filed[id] = sent
+}
+
+// idle finds an item that no work of the agent is going on with: not being ripped, not being converted.
+func (l *Link) idle(job string, title int) (work.Item, bool) {
+	for _, item := range l.Work.List() {
+		if item.Job == job && item.Title == title {
+			return item, item.State != work.Ripping && item.State != work.Converting
+		}
+	}
+	return work.Item{}, false
+}
+
+// itemRemove deletes the files of an item that VID discarded. One that is being ripped or converted is left alone: Stop ends a rip.
+func (l *Link) itemRemove(request message) {
+	if !jobPattern.MatchString(request.Job) {
+		return
+	}
+	if _, idle := l.idle(request.Job, request.Title); !idle {
+		return
+	}
+	l.stopUpload(fmt.Sprintf("%s/%d", request.Job, request.Title))
+	l.setSent(fmt.Sprintf("%s/%d", request.Job, request.Title), false)
+	if err := l.Work.Remove(request.Job, []int{request.Title}); err != nil {
+		log.Printf("could not delete the files of title %d of %s: %v", request.Title, request.Job, err)
+		return
+	}
+	log.Printf("title %d of %s was discarded in VID, its files are deleted", request.Title, request.Job)
+}
+
+// itemReconvert throws the MP4 and the subtitle files of a title away and keeps the MKV: VID asks for the conversion next.
+func (l *Link) itemReconvert(request message) {
+	if !jobPattern.MatchString(request.Job) {
+		return
+	}
+	item, idle := l.idle(request.Job, request.Title)
+	if !idle || item.File == "" {
+		log.Printf("title %d of %s cannot be converted again: it is not saved, or it is being worked on", request.Title, request.Job)
+		return
+	}
+	l.stopUpload(fmt.Sprintf("%s/%d", request.Job, request.Title))
+	l.setSent(fmt.Sprintf("%s/%d", request.Job, request.Title), false)
+	l.Work.ConvertFailed(request.Job, request.Title)
+	log.Printf("title %d of %s: the MP4 is deleted, the MKV is kept for a new conversion", request.Title, request.Job)
 }
 
 // itemFiled deletes the files of an item that VID has put in its library.
