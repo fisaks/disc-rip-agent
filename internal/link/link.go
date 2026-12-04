@@ -8,10 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -168,8 +168,7 @@ func (l *Link) call(ctx context.Context, method, path string, body []byte, into 
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		text, _ := io.ReadAll(io.LimitReader(response.Body, 512))
-		return fmt.Errorf("%s: %s", response.Status, text)
+		return newHTTPError(response)
 	}
 	return json.NewDecoder(response.Body).Decode(into)
 }
@@ -210,6 +209,7 @@ func (l *Link) session(ctx context.Context) error {
 	defer l.clearCurrent(conn)
 	go l.reportDrives(sessionCtx, conn)
 	go l.reportItems(sessionCtx)
+	go l.uploadLoop(sessionCtx)
 
 	first := true
 	for {
@@ -238,6 +238,8 @@ func (l *Link) session(ctx context.Context) error {
 			l.cancelRip(incoming.Drive)
 		case "convert":
 			go l.convert(ctx, incoming)
+		case "item_filed":
+			go l.itemFiled(incoming)
 		}
 	}
 }
@@ -398,6 +400,8 @@ func (l *Link) convert(ctx context.Context, request message) {
 	if err := l.makeMP4(ctx, request); err != nil {
 		log.Printf("conversion of title %d of %s failed: %v", request.Title, request.Job, err)
 		result["error"] = err.Error()
+	} else if info, statErr := os.Stat(l.Work.OutputBase(request.Job, request.Title) + ".mp4"); statErr == nil {
+		result["outputBytes"] = info.Size()
 	}
 	if err := l.send(result); err != nil {
 		log.Printf("could not tell VID about the conversion: %v", err)

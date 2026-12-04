@@ -49,12 +49,14 @@ type Item struct {
 
 // Reported is what VID is told of an item: where the files are is the agent's business.
 type Reported struct {
-	Job       string          `json:"job"`
-	Title     int             `json:"title"`
-	State     State           `json:"state"`
-	SizeBytes int64           `json:"sizeBytes,omitempty"`
-	Error     string          `json:"error,omitempty"`
-	Probe     json.RawMessage `json:"probe,omitempty"`
+	Job       string `json:"job"`
+	Title     int    `json:"title"`
+	State     State  `json:"state"`
+	SizeBytes int64  `json:"sizeBytes,omitempty"`
+	// OutputBytes is the size of the MP4, once it is made.
+	OutputBytes int64           `json:"outputBytes,omitempty"`
+	Error       string          `json:"error,omitempty"`
+	Probe       json.RawMessage `json:"probe,omitempty"`
 }
 
 // Store keeps the items in memory and in the manifest.
@@ -229,7 +231,11 @@ func (s *Store) Report() []Reported {
 	items := s.List()
 	reported := make([]Reported, 0, len(items))
 	for _, item := range items {
-		reported = append(reported, Reported{Job: item.Job, Title: item.Title, State: item.State, SizeBytes: item.SizeBytes, Error: item.Error, Probe: item.Probe})
+		r := Reported{Job: item.Job, Title: item.Title, State: item.State, SizeBytes: item.SizeBytes, Error: item.Error, Probe: item.Probe}
+		if info, err := os.Stat(item.Output); item.Output != "" && err == nil {
+			r.OutputBytes = info.Size()
+		}
+		reported = append(reported, r)
 	}
 	return reported
 }
