@@ -110,7 +110,7 @@ func main() {
 	prepareFFmpeg(ctx, filepath.Join(agentDir, "ffmpeg"))
 	prepareMakeMKV(ctx, filepath.Join(agentDir, "makemkv"))
 	prepareTesseract(ctx, filepath.Join(agentDir, "tesseract"), filepath.Join(agentDir, "tessdata"))
-	agent := &link.Link{Identity: id, Server: server, Name: name, Version: version, Work: store}
+	agent := &link.Link{Identity: id, Server: server, Name: name, Version: version, Work: store, Quit: stop}
 	// Only the installed program replaces itself: a build that is run from a development folder (DISC_RIP_NO_UPDATE) or on another system does not.
 	if runtime.GOOS == "windows" && os.Getenv("DISC_RIP_NO_UPDATE") == "" {
 		if exe, err := os.Executable(); err == nil {

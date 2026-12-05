@@ -60,8 +60,12 @@ type Link struct {
 	// Executable is this program's file. When it is set the agent replaces it with the build VID has when that differs, and calls Restart.
 	Executable string
 	Restart    func(executable string)
+	// Quit ends the agent the way Ctrl+C does; VID's Stop agent calls it.
+	Quit func()
 
 	token string
+	// updateNow wakes the update loop before its timer runs out.
+	updateNow chan struct{}
 	// rips cancels the rip of each drive that is ripping, by drive id.
 	ripsMu sync.Mutex
 	rips   map[string]context.CancelFunc
@@ -115,6 +119,7 @@ type message struct {
 
 // Run registers, waits to be accepted, and stays connected until the context ends or the agent is revoked.
 func (l *Link) Run(ctx context.Context) error {
+	l.updateNow = make(chan struct{}, 1)
 	log.Printf("agent %s, fingerprint %s", l.Identity.ID(), l.Identity.Short())
 	backoff := minBackoff
 	for ctx.Err() == nil {
@@ -246,6 +251,15 @@ func (l *Link) session(ctx context.Context) error {
 			}
 		case "eject":
 			go l.eject(incoming.Drive)
+		case "close_tray":
+			go l.closeTray(incoming.Drive)
+		case "stop":
+			log.Printf("VID asked the agent to stop")
+			if l.Quit != nil {
+				l.Quit()
+			}
+		case "update":
+			l.checkNow()
 		case "scan":
 			go l.scan(ctx, conn, incoming.Drive)
 		case "rip":
@@ -280,16 +294,21 @@ func (l *Link) confirmLink(ctx context.Context) {
 }
 
 // eject only opens a drive that was found by the agent itself: VID cannot point it at any other device.
-func (l *Link) eject(id string) {
+func (l *Link) eject(id string) { l.driveAction(id, "eject", drives.Eject) }
+
+// closeTray pulls the tray in, with the same limit. A drive that is closed already, or has no motor, does nothing.
+func (l *Link) closeTray(id string) { l.driveAction(id, "close the tray of", drives.CloseTray) }
+
+func (l *Link) driveAction(id, what string, act func(string) error) {
 	for _, drive := range drives.List() {
 		if drive.ID == id {
-			if err := drives.Eject(id); err != nil {
-				log.Printf("could not eject %s: %v", id, err)
+			if err := act(id); err != nil {
+				log.Printf("could not %s %s: %v", what, id, err)
 			}
 			return
 		}
 	}
-	log.Printf("VID asked to eject %q, which is not an optical drive here", id)
+	log.Printf("VID asked to %s %q, which is not an optical drive here", what, id)
 }
 
 // scan reads the titles of the disc in a drive and tells VID what it found, or why it found nothing.

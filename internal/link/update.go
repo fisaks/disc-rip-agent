@@ -15,11 +15,12 @@ const (
 	updateFilePath = "/agent-api/update/file"
 	// updateInterval is how often VID is asked for a newer build: 30 minutes.
 	updateInterval = 30 * time.Minute
-	// idleWait is how often a waiting update looks again whether the agent has stopped working.
-	idleWait = 10 * time.Second
 	// downloadTimeout is how long the download of the program may take.
 	downloadTimeout = 10 * time.Minute
 )
+
+// idleWait is how often a waiting update looks again whether the agent has stopped working.
+var idleWait = 10 * time.Second
 
 // busy is true while a rip, a conversion or an upload runs: the agent restarts only when none does.
 func (l *Link) busy() bool {
@@ -34,15 +35,49 @@ func (l *Link) busy() bool {
 // Busy is true while a rip, a conversion or an upload runs.
 func (l *Link) Busy() bool { return l.busy() }
 
+// What the agent tells VID about the update, for the line on its card.
+const (
+	updateCurrent     = "current"
+	updateWaiting     = "waiting"
+	updateDownloading = "downloading"
+	updateFailed      = "failed"
+)
+
 // updateLoop asks VID for the current build now and then, and replaces this program with it when the version differs.
+// The user's Update now only ends the wait, so it is the same check with the same wait for idle.
 func (l *Link) updateLoop(ctx context.Context) {
 	for {
 		if err := l.checkUpdate(ctx); err != nil {
 			log.Printf("update: %v", err)
+			l.updateState(updateFailed, err.Error())
 		}
-		if !sleep(ctx, updateInterval) {
+		select {
+		case <-ctx.Done():
 			return
+		case <-l.updateNow:
+		case <-time.After(updateInterval):
 		}
+	}
+}
+
+// updateState tells VID how the update stands; offline nobody hears it, and the next check says it again.
+func (l *Link) updateState(state, failure string) {
+	message := map[string]any{"type": "update_state", "state": state}
+	if failure != "" {
+		message["error"] = failure
+	}
+	_ = l.send(message)
+}
+
+// checkNow makes the update loop check at once. An agent that does not update itself says so.
+func (l *Link) checkNow() {
+	if l.Executable == "" || l.Restart == nil {
+		l.updateState(updateFailed, "This agent does not update itself")
+		return
+	}
+	select {
+	case l.updateNow <- struct{}{}:
+	default:
 	}
 }
 
@@ -56,20 +91,26 @@ func (l *Link) checkUpdate(ctx context.Context) error {
 	if err := l.call(ctx, http.MethodGet, updatePath, nil, &build); err != nil {
 		// VID with no build to give answers 404: nothing to do.
 		if failure, ok := err.(*httpError); ok && failure.Status == http.StatusNotFound {
+			l.updateState(updateCurrent, "")
 			return nil
 		}
 		return err
 	}
 	if build.Version == "" || build.Version == l.Version {
+		l.updateState(updateCurrent, "")
 		return nil
 	}
 	log.Printf("update: VID has version %s, this is %s", build.Version, l.Version)
 	// Download only once there is nothing to disturb: a rip must not be lost to a restart.
+	if l.busy() {
+		l.updateState(updateWaiting, "")
+	}
 	for l.busy() {
 		if !sleep(ctx, idleWait) {
 			return ctx.Err()
 		}
 	}
+	l.updateState(updateDownloading, "")
 	fresh, err := l.download(ctx, build.SHA256, build.SizeBytes)
 	if err != nil {
 		return err

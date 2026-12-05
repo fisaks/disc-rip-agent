@@ -6,7 +6,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const ioctlStorageEjectMedia = 0x2D4808
+const (
+	ioctlStorageEjectMedia = 0x2D4808
+	ioctlStorageLoadMedia  = 0x2D480C
+)
 
 // List returns every optical drive, with the disc in it if there is one.
 func List() []Drive {
@@ -38,7 +41,12 @@ func List() []Drive {
 }
 
 // Eject opens the tray of the drive, e.g. "E:".
-func Eject(id string) error {
+func Eject(id string) error { return control(id, ioctlStorageEjectMedia) }
+
+// CloseTray pulls the tray of the drive in. Drives that cannot (no motor, slot loaders) ignore it.
+func CloseTray(id string) error { return control(id, ioctlStorageLoadMedia) }
+
+func control(id string, code uint32) error {
 	path, err := windows.UTF16PtrFromString(`\\.\` + id)
 	if err != nil {
 		return err
@@ -49,5 +57,5 @@ func Eject(id string) error {
 	}
 	defer windows.CloseHandle(handle)
 	var returned uint32
-	return windows.DeviceIoControl(handle, ioctlStorageEjectMedia, nil, 0, nil, 0, &returned, nil)
+	return windows.DeviceIoControl(handle, code, nil, 0, nil, 0, &returned, nil)
 }

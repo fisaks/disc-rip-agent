@@ -13,3 +13,8 @@ func List() []Drive {
 func Eject(string) error {
 	return errors.New("eject is only supported on Windows")
 }
+
+// CloseTray is Windows only.
+func CloseTray(string) error {
+	return errors.New("closing the tray is only supported on Windows")
+}

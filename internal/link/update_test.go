@@ -9,7 +9,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // updateServer is a VID with a build to give; `missing` makes it answer 404 like a VID that has none.
@@ -87,5 +91,100 @@ func TestUpdateWaitsWhileBusy(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(exe); string(got) != "old program" || *restarted != "" {
 		t.Fatalf("exe %q restarted %q", got, *restarted)
+	}
+}
+
+// listen opens a WebSocket to a test server and returns what the agent sends over it, so the states it tells VID can be read.
+func listen(t *testing.T, l *Link) <-chan map[string]any {
+	messages := make(chan map[string]any, 16)
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		for {
+			var message map[string]any
+			if conn.ReadJSON(&message) != nil {
+				return
+			}
+			messages <- message
+		}
+	}))
+	t.Cleanup(server.Close)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	l.setCurrent(conn)
+	return messages
+}
+
+func nextState(t *testing.T, messages <-chan map[string]any) string {
+	select {
+	case message := <-messages:
+		if message["type"] != "update_state" {
+			t.Fatalf("unexpected message %v", message)
+		}
+		return message["state"].(string)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no update_state")
+		return ""
+	}
+}
+
+func TestUpdateNowChecksAtOnce(t *testing.T) {
+	server := updateServer("1.0", "twelve bytes", false)
+	defer server.Close()
+	l, _, _ := updateLink(t, server, "1.0")
+	l.updateNow = make(chan struct{}, 1)
+	messages := listen(t, l)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go l.updateLoop(ctx)
+	if got := nextState(t, messages); got != updateCurrent {
+		t.Fatalf("first check: %s", got)
+	}
+	// The timer is 30 minutes: only the kick can make the second check come.
+	l.checkNow()
+	if got := nextState(t, messages); got != updateCurrent {
+		t.Fatalf("kicked check: %s", got)
+	}
+}
+
+func TestUpdateNowWaitsForWorkToEndAndSaysSo(t *testing.T) {
+	server := updateServer("2.0", "new program!", false)
+	defer server.Close()
+	l, exe, restarted := updateLink(t, server, "1.0")
+	l.converting = true
+	idleWait = 10 * time.Millisecond
+	t.Cleanup(func() { idleWait = 10 * time.Second })
+	messages := listen(t, l)
+	done := make(chan error, 1)
+	go func() { done <- l.checkUpdate(t.Context()) }()
+	if got := nextState(t, messages); got != updateWaiting {
+		t.Fatalf("busy: %s", got)
+	}
+	l.ripsMu.Lock()
+	l.converting = false
+	l.ripsMu.Unlock()
+	if got := nextState(t, messages); got != updateDownloading {
+		t.Fatalf("idle: %s", got)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "new program!" || *restarted != exe {
+		t.Fatalf("exe %q restarted %q", got, *restarted)
+	}
+}
+
+func TestUpdateNowOfAnAgentThatDoesNotUpdateSaysFailed(t *testing.T) {
+	l := &Link{updateNow: make(chan struct{}, 1)}
+	messages := listen(t, l)
+	l.checkNow()
+	if got := nextState(t, messages); got != updateFailed {
+		t.Fatalf("got %s", got)
 	}
 }
