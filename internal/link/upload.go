@@ -242,16 +242,21 @@ func (l *Link) uploadItem(ctx context.Context, item work.Item) error {
 	}
 	var before int64
 	var lastSent time.Time
+	meter := speedMeter{}
 	for _, f := range files {
 		size, err := l.uploadFile(ctx, item, f.kind, f.suffix, f.path, func(sent int64) {
 			if time.Since(lastSent) < progressInterval {
 				return
 			}
 			lastSent = time.Now()
-			_ = l.send(map[string]any{
+			message := map[string]any{
 				"type": "convert_progress", "job": item.Job, "title": item.Title, "upload": true, "stage": uploadStage,
 				"percent": float64(before+sent) * 100 / float64(total),
-			})
+			}
+			if rate, ok := meter.add(lastSent, before+sent); ok {
+				message["speed"] = map[string]any{"bytesPerSecond": rate, "remainingSeconds": float64(total-before-sent) / rate}
+			}
+			_ = l.send(message)
 		})
 		if err != nil {
 			return err
@@ -355,4 +360,29 @@ func hashFile(path string) (string, int64, error) {
 	hash := sha256.New()
 	size, err := io.Copy(hash, file)
 	return hex.EncodeToString(hash.Sum(nil)), size, err
+}
+
+// speedWindow is how far back the upload speed looks: long enough to even out the chunks, short enough to follow the network.
+const speedWindow = 15 * time.Second
+
+type speedSample struct {
+	at    time.Time
+	bytes int64
+}
+
+// speedMeter measures how many bytes per second were sent over the last `speedWindow`.
+type speedMeter struct{ samples []speedSample }
+
+// add notes that `bytes` of the item were sent at `at`, and says the speed once there is more than one sample and bytes have moved.
+func (m *speedMeter) add(at time.Time, bytes int64) (float64, bool) {
+	m.samples = append(m.samples, speedSample{at, bytes})
+	for len(m.samples) > 2 && at.Sub(m.samples[0].at) > speedWindow {
+		m.samples = m.samples[1:]
+	}
+	first := m.samples[0]
+	seconds := at.Sub(first.at).Seconds()
+	if seconds <= 0 || bytes <= first.bytes {
+		return 0, false
+	}
+	return float64(bytes-first.bytes) / seconds, true
 }
