@@ -29,7 +29,12 @@ var (
 
 func main() {
 	reset := flag.Bool("reset", false, "delete this computer's key and exit: the next start links it as a new agent")
+	uninstallFlag := flag.Bool("uninstall", false, "remove the agent from this computer: the program, the Start Menu shortcut and the vid-disc-agent:// address, keeping the data")
+	removeData := flag.Bool("remove-data", false, "with --uninstall: also delete the data folder (the key that links this computer to VID, FFmpeg, MakeMKV, Tesseract) and the rips")
 	flag.Parse()
+	if *removeData && !*uninstallFlag {
+		log.Fatal("--remove-data goes with --uninstall")
+	}
 	configDir, err := os.UserConfigDir()
 	if err != nil {
 		log.Fatal(err)
@@ -44,6 +49,18 @@ func main() {
 			log.Print("The key is deleted. Start the agent again to link this computer as a new agent, and revoke the old one in VID.")
 		} else {
 			log.Print("There is no key: this computer is not linked.")
+		}
+		return
+	}
+	if *uninstallFlag {
+		// An agent that runs holds the guard, so this finds it taken and nothing is removed under a working agent.
+		guard, err := single.Acquire()
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer guard.Release()
+		if err := uninstall(agentDir, *removeData); err != nil {
+			log.Fatal(err)
 		}
 		return
 	}
@@ -63,6 +80,8 @@ func main() {
 	if err != nil || server.Host == "" {
 		log.Fatalf("no VID address: build with -X main.vidAddress=http://host:3051 or set DISC_RIP_VID (got %q)", address)
 	}
+	exePath, _ := os.Executable()
+	printBanner(server.String(), exePath)
 	id, err := identity.Load(agentDir)
 	if err != nil {
 		log.Fatal(err)

@@ -37,6 +37,7 @@ func main() {
 	fmt.Println("The agent does not start by itself. Run it when you have discs to rip:")
 	fmt.Println("  Start Menu -> \"VID disc agent\" (or search for it), or " + exe)
 	fmt.Println("The Start button on the Rip page in VID starts it too, in a browser on this computer.")
+	fmt.Println("To remove it again: " + exe + " --uninstall (the agent prints this at every start).")
 	fmt.Println("The first time it asks VID to link this computer: open the Rip page in VID and accept it there.")
 	pause()
 }
