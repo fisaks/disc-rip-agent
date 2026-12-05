@@ -98,6 +98,7 @@ type message struct {
 	Type      string `json:"type"`
 	Nonce     string `json:"nonce"`
 	Token     string `json:"token"`
+	Key       string `json:"key"` // the MakeMKV key of a makemkv_key message, never logged
 	ExpiresAt int64  `json:"expiresAt"`
 	Drive     string `json:"drive"`
 	Job       string `json:"job"`
@@ -250,6 +251,11 @@ func (l *Link) session(ctx context.Context) error {
 				if l.Executable != "" && l.Restart != nil {
 					go l.updateLoop(sessionCtx)
 				}
+			}
+		case "makemkv_key":
+			// Not in a goroutine: a scan or rip VID sends next must start with this key.
+			if err := makemkv.ApplyKey(makemkv.RegistryKeyStore(), incoming.Key); err != nil {
+				log.Printf("could not apply the MakeMKV key from VID: %v", err)
 			}
 		case "eject":
 			go l.eject(incoming.Drive)

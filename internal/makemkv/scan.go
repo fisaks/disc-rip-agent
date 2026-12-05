@@ -87,17 +87,63 @@ func discIndex(ctx context.Context, exe, drive string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return driveIndexFromOutput(output, drive)
+}
+
+// driveIndexFromOutput is the drive number in the drive list, or ErrKey when the list is missing because of the key.
+func driveIndexFromOutput(output, drive string) (int, error) {
+	if err := keyError(output); err != nil {
+		return 0, err
+	}
 	return driveIndex(output, drive)
+}
+
+// MakeMKV's messages when its key does not work: 5020 the stored key is invalid, 5021 the version is too old and wants a key (what an
+// expired beta key gives). With either it lists no drives, so the scan would only say that it does not list the drive.
+const (
+	msgKeyInvalid = "5020"
+	msgKeyNeeded  = "5021"
+)
+
+// ErrKey is what a scan or rip fails with when MakeMKV refuses to work for want of a valid key. VID shows it as it is.
+var ErrKey = errors.New("MakeMKV has no valid key: set a new MAKEMKV_KEY in VID")
+
+// keyError returns ErrKey when the robot output holds one of the key messages.
+func keyError(output string) error {
+	scanner := bufio.NewScanner(strings.NewReader(output))
+	for scanner.Scan() {
+		rest, ok := strings.CutPrefix(scanner.Text(), "MSG:")
+		if !ok {
+			continue
+		}
+		if code, _, _ := strings.Cut(rest, ","); code == msgKeyInvalid || code == msgKeyNeeded {
+			return ErrKey
+		}
+	}
+	return nil
 }
 
 // run starts MakeMKV and returns all of its output, calling onLine (when not nil) with each line as it arrives.
 func run(ctx context.Context, onLine func(string), exe string, args ...string) (string, error) {
 	output, err := runExit(ctx, onLine, exe, args...)
+	if err != nil {
+		logMessages(output)
+	}
 	// MakeMKV exits non-zero when it only found nothing to read; the robot output tells what happened.
 	if err != nil && output == "" {
 		return "", fmt.Errorf("makemkvcon failed: %w", err)
 	}
 	return output, nil
+}
+
+// logMessages writes the MSG lines of a run that ended abnormally to the log, so a failed scan says why. Rip logs its messages as they come.
+func logMessages(output string) {
+	scanner := bufio.NewScanner(strings.NewReader(output))
+	for scanner.Scan() {
+		if message, ok := messageText(scanner.Text()); ok {
+			log.Printf("makemkv: %s", message)
+		}
+	}
 }
 
 // runExit is run that also returns how MakeMKV ended: nil only for a clean exit.
