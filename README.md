@@ -20,7 +20,7 @@ A release build has the VID address baked in. `make windows` does it with the ad
 
     make windows
 
-To install agents for two VIDs on one computer, build each with its own instance: `make windows INSTANCE=dev` (or `INSTANCE=` in `.env.dev`). The instance goes into the install folder, data folder, address (`vid-disc-agent-dev://`), shortcut and single-agent guard, so the installs do not touch each other. Without an instance the names are the plain ones.
+To install agents for two VIDs on one computer, build each with its own instance: `make windows INSTANCE=dev` (or `INSTANCE=` in `.env.dev`). The instance goes into the install folder, data folder, address (`vid-disc-agent-dev://`), shortcut and single-agent guard, so the installs do not touch each other. Each instance is built into its own folder, `build/<instance>` (`build/default` without one), holding `disc-rip-agent.exe`, `disc-rip-agent.version` and `setup-vid-disc-agent.exe`. Without an instance the names are the plain ones.
 
 On the first start the agent makes an Ed25519 key in the user profile (`%AppData%\disc-rip-agent\agent.key`, with an instance `disc-rip-agent-<instance>`) and registers its public key with VID. It prints its fingerprint. In VID's "Disc ripping" page a logged in user compares that fingerprint and accepts the computer. To link a computer again after it was revoked, run `disc-rip-agent.exe --reset`: it deletes the key and exits, and the next start registers as a new agent.
 

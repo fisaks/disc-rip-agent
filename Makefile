@@ -5,6 +5,9 @@ VID ?=
 # A build with an INSTANCE (dev, or the name of a site) has names of its own, so that agents of different VIDs can be installed on one computer.
 INSTANCE ?=
 INSTANCE_FLAG = -X github.com/fisaks/disc-rip-agent/internal/instance.Name=$(INSTANCE)
+# Every instance builds into a folder of its own, build/<instance> (build/default without one), so a build for one VID never replaces the
+# files another VID serves.
+OUT = build/$(if $(INSTANCE),$(INSTANCE),default)
 # A build without a VERSION gets the time, so every build counts as new to the agents that check for updates.
 VERSION ?= dev-$(shell date +%Y%m%d%H%M%S)
 
@@ -12,11 +15,12 @@ VERSION ?= dev-$(shell date +%Y%m%d%H%M%S)
 
 windows:
 	@test -n "$(VID)" || (echo "usage: make windows VID=http://host:3051 [VERSION=1.0.0]"; exit 1)
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-X main.version=$(VERSION) -X main.vidAddress=$(VID) $(INSTANCE_FLAG)" -o disc-rip-agent.exe ./cmd/disc-rip-agent
-	echo $(VERSION) > disc-rip-agent.version
+	mkdir -p $(OUT)
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-X main.version=$(VERSION) -X main.vidAddress=$(VID) $(INSTANCE_FLAG)" -o $(OUT)/disc-rip-agent.exe ./cmd/disc-rip-agent
+	echo $(VERSION) > $(OUT)/disc-rip-agent.version
 	# The installer carries the agent inside it (go:embed), so it is built after the agent.
-	cp disc-rip-agent.exe cmd/setup-vid-disc-agent/disc-rip-agent.exe
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$(INSTANCE_FLAG)" -o setup-vid-disc-agent.exe ./cmd/setup-vid-disc-agent
+	cp $(OUT)/disc-rip-agent.exe cmd/setup-vid-disc-agent/disc-rip-agent.exe
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$(INSTANCE_FLAG)" -o $(OUT)/setup-vid-disc-agent.exe ./cmd/setup-vid-disc-agent
 
 # A version that changes only when the agent program does: a hash of its sources (not tests, docs, the installer or the Makefile) and the
 # VID address baked into it. Includes uncommitted changes. Used for releases, so that a deploy without a change to the agent is no update.
@@ -32,4 +36,4 @@ test:
 	go test ./...
 
 clean:
-	rm -f disc-rip-agent.exe disc-rip-agent.version setup-vid-disc-agent.exe cmd/setup-vid-disc-agent/disc-rip-agent.exe
+	rm -rf build cmd/setup-vid-disc-agent/disc-rip-agent.exe
