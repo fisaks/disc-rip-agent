@@ -19,6 +19,10 @@ import (
 // scanTimeout is generous: a Blu-ray with many playlists takes minutes to read. 20 min.
 const scanTimeout = 20 * time.Minute
 
+// minLength is the shortest title, in seconds, MakeMKV lists, and it numbers the titles it lists from 0. The scan and the rip must use the same
+// value: with another one the same number is another title (a rip of title 3 saved a 31 s clip where the scan's title 3 was an episode).
+const minLength = "--minlength=120"
+
 // Stream is one track of a title.
 type Stream struct {
 	Type     string `json:"type"`
@@ -74,7 +78,7 @@ func Scan(ctx context.Context, drive string, onProgress func(Progress)) (*Disc, 
 		if p, changed := progress.line(line); changed {
 			onProgress(p)
 		}
-	}, exe, "-r", "--progress=-same", "--cache=1", "info", fmt.Sprintf("disc:%d", index))
+	}, exe, "-r", "--progress=-same", "--cache=1", minLength, "info", fmt.Sprintf("disc:%d", index))
 	if err != nil {
 		return nil, err
 	}

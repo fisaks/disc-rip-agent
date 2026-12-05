@@ -60,7 +60,7 @@ func Rip(ctx context.Context, drive string, titles []int, dir string, onProgress
 				}
 				onProgress(RipProgress{Title: title, Progress: p, Preparing: !saving})
 			}
-		}, exe, "-r", "--progress=-same", "--cache=1024", "--minlength=0", "mkv", fmt.Sprintf("disc:%d", index), fmt.Sprint(title), folder)
+		}, exe, "-r", "--progress=-same", "--cache=1024", minLength, "mkv", fmt.Sprintf("disc:%d", index), fmt.Sprint(title), folder)
 		file, size, found := findMKV(folder)
 		if ctx.Err() != nil || err != nil || !found {
 			_ = os.RemoveAll(folder)
