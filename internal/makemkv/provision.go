@@ -24,13 +24,8 @@ var Site = "https://www.makemkv.com"
 
 const (
 	programName = "makemkvcon64.exe"
-	versionFile = "version.txt"
 	// downloadTimeout: the installer is about 20 MB.
 	downloadTimeout = 10 * time.Minute
-	// checkInterval is how often makemkv.com is looked at for a newer version. The beta stops working after 60 days, a release replaces it.
-	checkInterval = 24 * time.Hour
-	// idleWait is how often a waiting update looks again whether the agent has stopped working.
-	idleWait = 10 * time.Second
 )
 
 var installerName = regexp.MustCompile(`Setup_MakeMKV_v([0-9][0-9.]*[0-9])\.exe`)
@@ -118,7 +113,7 @@ func (r Release) Install(ctx context.Context, dir string) error {
 		os.RemoveAll(dir)
 		return fmt.Errorf("the MakeMKV installer did not put %s in %s", programName, dir)
 	}
-	return os.WriteFile(filepath.Join(dir, versionFile), []byte(r.Version+"\n"), 0o600)
+	return nil
 }
 
 func (r Release) fetch(ctx context.Context, to string) error {
@@ -151,15 +146,6 @@ func (r Release) fetch(ctx context.Context, to string) error {
 	return nil
 }
 
-// installedVersion is the version of the MakeMKV in Home, "" when there is none.
-func installedVersion() string {
-	text, err := os.ReadFile(filepath.Join(Home, versionFile))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(text))
-}
-
 // Provision installs MakeMKV into Home when the computer has none. A MakeMKV that is found anywhere is left alone.
 func Provision(ctx context.Context) error {
 	if _, err := locate(); err == nil {
@@ -170,60 +156,4 @@ func Provision(ctx context.Context) error {
 		return err
 	}
 	return release.Install(ctx, Home)
-}
-
-// KeepCurrent looks at makemkv.com once a day and replaces the MakeMKV in Home with a newer one: the beta stops working after 60 days.
-// The new one is installed next to the old, and swapped in when idle() says nothing is using MakeMKV. It does nothing for a MakeMKV the
-// agent did not install itself.
-func KeepCurrent(ctx context.Context, idle func() bool) {
-	for {
-		if err := update(ctx, idle); err != nil {
-			log.Printf("makemkv update: %v", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(checkInterval):
-		}
-	}
-}
-
-func update(ctx context.Context, idle func() bool) error {
-	current := installedVersion()
-	if current == "" {
-		return nil
-	}
-	release, err := Latest(ctx)
-	if err != nil {
-		return err
-	}
-	if release.Version == current {
-		return nil
-	}
-	log.Printf("makemkv update: makemkv.com has %s, installed is %s", release.Version, current)
-	fresh, old := Home+".new", Home+".old"
-	os.RemoveAll(fresh)
-	if err := release.Install(ctx, fresh); err != nil {
-		return err
-	}
-	for !idle() {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(idleWait):
-		}
-	}
-	os.RemoveAll(old)
-	if err := os.Rename(Home, old); err != nil {
-		os.RemoveAll(fresh)
-		return err
-	}
-	if err := os.Rename(fresh, Home); err != nil {
-		os.Rename(old, Home)
-		os.RemoveAll(fresh)
-		return err
-	}
-	os.RemoveAll(old)
-	log.Printf("makemkv update: now %s", release.Version)
-	return nil
 }

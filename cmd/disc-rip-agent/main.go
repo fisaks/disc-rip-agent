@@ -129,9 +129,6 @@ func main() {
 			}
 		}
 	}
-	if runtime.GOOS == "windows" {
-		go makemkv.KeepCurrent(ctx, func() bool { return !agent.Busy() })
-	}
 	if err := agent.Run(ctx); err != nil {
 		log.Fatal(err)
 	}
