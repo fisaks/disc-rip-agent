@@ -16,6 +16,7 @@ import (
 	"github.com/fisaks/disc-rip-agent/internal/link"
 	"github.com/fisaks/disc-rip-agent/internal/makemkv"
 	"github.com/fisaks/disc-rip-agent/internal/selfupdate"
+	"github.com/fisaks/disc-rip-agent/internal/single"
 	"github.com/fisaks/disc-rip-agent/internal/tesseract"
 	"github.com/fisaks/disc-rip-agent/internal/work"
 )
@@ -46,6 +47,13 @@ func main() {
 		}
 		return
 	}
+	// The agent can be started from the VID page (the vid-disc-agent:// address, which gives the program an argument that is ignored): a
+	// second click must not start a second agent.
+	guard, err := single.Acquire()
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer guard.Release()
 	// DISC_RIP_VID points a development build at another VID. A release build has its address baked in.
 	address := os.Getenv("DISC_RIP_VID")
 	if address == "" {
@@ -90,7 +98,9 @@ func main() {
 			selfupdate.CleanUp(exe)
 			agent.Executable = exe
 			agent.Restart = func(exe string) {
-				// The new program takes over this console; this one ends so that the two never work at the same time.
+				// The new program takes over this console; this one ends so that the two never work at the same time. It would find
+				// this one's guard taken, so that is let go first.
+				guard.Release()
 				next := exec.Command(exe, os.Args[1:]...)
 				next.Stdout, next.Stderr, next.Stdin = os.Stdout, os.Stderr, os.Stdin
 				if err := next.Start(); err != nil {

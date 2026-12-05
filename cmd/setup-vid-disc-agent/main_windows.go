@@ -1,5 +1,5 @@
 // Command setup-vid-disc-agent installs the agent for the current user: the program in %LOCALAPPDATA%\disc-rip-agent. and a Start Menu
-// shortcut. It does not start it, and nothing starts it at login: the user runs it. VID serves it; the agent inside has the address of that VID baked in.
+// shortcut and the vid-disc-agent:// address. It does not start it, and nothing starts it at login: the user runs it. VID serves it; the agent inside has the address of that VID baked in.
 package main
 
 import (
@@ -27,6 +27,7 @@ func main() {
 		Dir:      filepath.Join(local, "disc-rip-agent"),
 		Program:  program,
 		Shortcut: install.StartMenuShortcut,
+		Protocol: install.RegisterProtocol,
 	}.Run()
 	if err != nil {
 		fail(err.Error())
@@ -35,6 +36,7 @@ func main() {
 	fmt.Println()
 	fmt.Println("The agent does not start by itself. Run it when you have discs to rip:")
 	fmt.Println("  Start Menu -> \"VID disc agent\" (or search for it), or " + exe)
+	fmt.Println("The Start button on the Rip page in VID starts it too, in a browser on this computer.")
 	fmt.Println("The first time it asks VID to link this computer: open the Rip page in VID and accept it there.")
 	pause()
 }

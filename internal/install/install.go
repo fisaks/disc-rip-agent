@@ -1,5 +1,6 @@
-// Package install puts the agent on a Windows computer: the program file in the user's own folder and a Start Menu shortcut to it. Nothing
-// starts it by itself: the user runs it when there are discs to rip. It needs no administrator rights.
+// Package install puts the agent on a Windows computer: the program file in the user's own folder, a Start Menu shortcut to it and the URL
+// protocol that lets the VID page start it. Nothing starts it by itself: the user runs it when there are discs to rip. It needs no
+// administrator rights.
 package install
 
 import (
@@ -12,6 +13,9 @@ import (
 // ProgramName is the file name of the agent in the install folder.
 const ProgramName = "disc-rip-agent.exe"
 
+// Protocol is the scheme of the address that starts the agent (`vid-disc-agent://start`). VID's Rip page links to it.
+const Protocol = "vid-disc-agent"
+
 // Installer holds what differs between Windows and a test: the shortcut is given by the caller.
 type Installer struct {
 	// Dir is the install folder, created when missing.
@@ -20,6 +24,8 @@ type Installer struct {
 	Program []byte
 	// Shortcut makes the Start Menu shortcut. It is called with the installed program file and may be called again for a reinstall.
 	Shortcut func(exe string) error
+	// Protocol registers the URL protocol for the installed program file. It may be called again for a reinstall.
+	Protocol func(exe string) error
 }
 
 // Run installs the agent and returns the path of the program file. A running agent holds its file, so the new file cannot take its place:
@@ -39,6 +45,9 @@ func (i Installer) Run() (string, error) {
 	}
 	if err := i.Shortcut(exe); err != nil {
 		return exe, fmt.Errorf("could not make the Start Menu shortcut: %w", err)
+	}
+	if err := i.Protocol(exe); err != nil {
+		return exe, fmt.Errorf("could not register the %s:// address: %w", Protocol, err)
 	}
 	return exe, nil
 }

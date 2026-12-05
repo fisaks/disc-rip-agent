@@ -10,7 +10,7 @@ var ok = func(string) error { return nil }
 
 func TestRunWritesProgram(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "agent")
-	exe, err := Installer{Dir: dir, Program: []byte("program"), Shortcut: ok}.Run()
+	exe, err := Installer{Dir: dir, Program: []byte("program"), Shortcut: ok, Protocol: ok}.Run()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,11 +28,23 @@ func TestRunWritesProgram(t *testing.T) {
 func TestRunReinstallReplacesTheProgram(t *testing.T) {
 	dir := t.TempDir()
 	for _, program := range []string{"one", "two"} {
-		if _, err := (Installer{Dir: dir, Program: []byte(program), Shortcut: ok}).Run(); err != nil {
+		if _, err := (Installer{Dir: dir, Program: []byte(program), Shortcut: ok, Protocol: ok}).Run(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, ProgramName)); string(got) != "two" {
 		t.Fatalf("program file holds %q", got)
+	}
+}
+
+func TestRunRegistersTheProtocolForTheInstalledProgram(t *testing.T) {
+	dir := t.TempDir()
+	var registered string
+	exe, err := Installer{Dir: dir, Program: []byte("program"), Shortcut: ok, Protocol: func(exe string) error { registered = exe; return nil }}.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registered != exe {
+		t.Fatalf("registered %q, want %q", registered, exe)
 	}
 }

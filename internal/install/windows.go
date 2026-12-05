@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
+
+	"golang.org/x/sys/windows/registry"
 )
 
 // StartMenuShortcut is the shortcut in the user's Start Menu that starts the agent when it is clicked, so that Windows search finds it.
@@ -29,4 +31,28 @@ func StartMenuShortcut(exe string) error {
 		return fmt.Errorf("%w: %s", err, out)
 	}
 	return nil
+}
+
+// RegisterProtocol makes `vid-disc-agent://...` start the installed program, for this user only (HKCU, no administrator). The address is given
+// to the program as its argument, which it ignores: any web page can open such an address, so the only thing it may do is start the agent.
+func RegisterProtocol(exe string) error {
+	root := `Software\Classes\` + Protocol
+	log.Printf(`registering HKCU\%s -> "%s"`, root, exe)
+	key, _, err := registry.CreateKey(registry.CURRENT_USER, root, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+	if err := key.SetStringValue("", "URL:VID disc agent"); err != nil {
+		return err
+	}
+	if err := key.SetStringValue("URL Protocol", ""); err != nil {
+		return err
+	}
+	command, _, err := registry.CreateKey(registry.CURRENT_USER, root+`\shell\open\command`, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer command.Close()
+	return command.SetStringValue("", `"`+exe+`" "%1"`)
 }
