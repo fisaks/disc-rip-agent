@@ -28,6 +28,54 @@ On the first start the agent makes an Ed25519 key in the user profile (`%AppData
 
 The agent only talks to the VID address it was built for. Its endpoints are under `/agent-api` and `/agent-ws`.
 
+The usual life of one disc, with the numbered steps below in brackets:
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant V as VID
+    participant U as User (VID UI)
+
+    A->>V: POST /agent-api/register (1)
+    V-->>A: pending
+    U->>V: compares fingerprint, accepts
+    A->>V: POST /agent-api/register
+    V-->>A: accepted
+
+    A->>V: connect /agent-ws
+    V->>A: challenge (nonce) (2)
+    A->>V: auth (signature)
+    V->>A: token (3)
+    V->>A: makemkv_key (3b)
+    A->>V: drives, items, space (4, 8, 11)
+
+    Note over A,V: Disc inserted
+    A->>V: drives (hasDisc, title)
+    U->>V: scan
+    V->>A: scan (6)
+    A-->>V: scan_progress
+    A->>V: scan_result (titles, streams)
+
+    U->>V: choose titles, rip
+    V->>A: rip (job, titles, needBytes) (7)
+    loop each title
+        A-->>V: rip_progress
+        A->>V: rip_title_saved (probe)
+        V->>A: convert (ffmpegArgs, subtitles) (9)
+        A-->>V: convert_progress
+        A->>V: convert_result
+        A->>V: POST /agent-api/uploads (10)
+        loop 8 MiB chunks
+            A->>V: PUT /agent-api/uploads/id?offset=N
+        end
+    end
+    A->>V: rip_result
+
+    V->>A: item_filed (11)
+    Note over A: deletes MKV, MP4, subtitles
+    A->>V: items, space
+```
+
 1. `POST /agent-api/register` `{publicKey, name, version}` (public key: SPKI DER, base64) answers `{id, status}`. The id is the first 16 hex digits of the sha256 of the public key. A `pending` agent asks again every few seconds until `accepted`. `revoked` is final: the agent stops.
 2. Connect `/agent-ws`. VID sends `{type:"challenge", nonce}` (32 bytes, base64). The agent answers `{type:"auth", id, signature, version}`: the Ed25519 signature (base64) over `"vid-agent-auth\n"` followed by the nonce bytes.
 3. VID sends `{type:"token", token, expiresAt}` now and then. The token is the `Authorization: Bearer` of the agent's HTTP calls (`GET /agent-api/me` checks it).
