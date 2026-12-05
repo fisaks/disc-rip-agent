@@ -14,16 +14,16 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/windows/registry"
-)
 
-const shortcutName = "VID disc agent.lnk"
+	"github.com/fisaks/disc-rip-agent/internal/instance"
+)
 
 func startMenuLink() (string, error) {
 	appData := os.Getenv("APPDATA")
 	if appData == "" {
 		return "", fmt.Errorf("APPDATA is not set")
 	}
-	return filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", shortcutName), nil
+	return filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", instance.ShortcutName()), nil
 }
 
 // StartMenuShortcut is the shortcut in the user's Start Menu that starts the agent when it is clicked, so that Windows search finds it.
@@ -48,14 +48,14 @@ func StartMenuShortcut(exe string) error {
 // RegisterProtocol makes `vid-disc-agent://...` start the installed program, for this user only (HKCU, no administrator). The address is given
 // to the program as its argument, which it ignores: any web page can open such an address, so the only thing it may do is start the agent.
 func RegisterProtocol(exe string) error {
-	root := `Software\Classes\` + Protocol
+	root := `Software\Classes\` + instance.Protocol()
 	log.Printf(`registering HKCU\%s -> "%s"`, root, exe)
 	key, _, err := registry.CreateKey(registry.CURRENT_USER, root, registry.SET_VALUE)
 	if err != nil {
 		return err
 	}
 	defer key.Close()
-	if err := key.SetStringValue("", "URL:VID disc agent"); err != nil {
+	if err := key.SetStringValue("", "URL:"+instance.Title()); err != nil {
 		return err
 	}
 	if err := key.SetStringValue("URL Protocol", ""); err != nil {
@@ -78,7 +78,7 @@ func RemoveShortcuts() ([]string, error) {
 	}
 	var removed []string
 	var failed []error
-	for _, link := range []string{menu, filepath.Join(filepath.Dir(menu), "Startup", shortcutName)} {
+	for _, link := range []string{menu, filepath.Join(filepath.Dir(menu), "Startup", instance.ShortcutName())} {
 		switch err := os.Remove(link); {
 		case err == nil:
 			removed = append(removed, link)
@@ -91,7 +91,7 @@ func RemoveShortcuts() ([]string, error) {
 
 // RemoveProtocol deletes the URL protocol that RegisterProtocol made, and reports whether it was there.
 func RemoveProtocol() (bool, error) {
-	root := `Software\Classes\` + Protocol
+	root := `Software\Classes\` + instance.Protocol()
 	log.Printf(`deleting HKCU\%s`, root)
 	removed := false
 	for _, sub := range []string{`\shell\open\command`, `\shell\open`, `\shell`, ``} {

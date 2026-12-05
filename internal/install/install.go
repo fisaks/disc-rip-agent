@@ -8,13 +8,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/fisaks/disc-rip-agent/internal/instance"
 )
 
 // ProgramName is the file name of the agent in the install folder.
 const ProgramName = "disc-rip-agent.exe"
-
-// Protocol is the scheme of the address that starts the agent (`vid-disc-agent://start`). VID's Rip page links to it.
-const Protocol = "vid-disc-agent"
 
 // Installer holds what differs between Windows and a test: the shortcut is given by the caller.
 type Installer struct {
@@ -47,7 +46,7 @@ func (i Installer) Run() (string, error) {
 		return exe, fmt.Errorf("could not make the Start Menu shortcut: %w", err)
 	}
 	if err := i.Protocol(exe); err != nil {
-		return exe, fmt.Errorf("could not register the %s:// address: %w", Protocol, err)
+		return exe, fmt.Errorf("could not register the %s:// address: %w", instance.Protocol(), err)
 	}
 	return exe, nil
 }

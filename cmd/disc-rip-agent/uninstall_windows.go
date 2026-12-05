@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/fisaks/disc-rip-agent/internal/install"
+	"github.com/fisaks/disc-rip-agent/internal/instance"
 )
 
 // uninstall removes the agent from this computer. The program is the one that runs, so it is renamed and deleted after it ends.
@@ -20,9 +21,9 @@ func uninstall(agentDir string, removeData bool) error {
 	}
 	self, _ := os.Executable()
 	return install.Uninstaller{
-		Dir:            filepath.Join(local, "disc-rip-agent"),
+		Dir:            filepath.Join(local, instance.AppName()),
 		Data:           agentDir,
-		Temp:           filepath.Join(cache, "disc-rip-agent"),
+		Temp:           filepath.Join(cache, instance.AppName()),
 		RemoveData:     removeData,
 		Self:           self,
 		Cleanup:        install.RemoveLater,

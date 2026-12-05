@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/fisaks/disc-rip-agent/internal/instance"
 )
 
 // Tool is a program the agent installed itself with a silent installer, in a folder of its own under the data folder. Its uninstaller runs
@@ -92,9 +94,9 @@ func (u Uninstaller) Run() error {
 		problems = append(problems, fmt.Errorf("shortcuts: %w", err))
 	}
 	if removed, err := u.Protocol(); err != nil {
-		problems = append(problems, fmt.Errorf("the %s:// address: %w", Protocol, err))
+		problems = append(problems, fmt.Errorf("the %s:// address: %w", instance.Protocol(), err))
 	} else if removed {
-		u.say("removed the %s:// address", Protocol)
+		u.say("removed the %s:// address", instance.Protocol())
 	}
 	if u.RemoveData {
 		problems = append(problems, u.removeData()...)

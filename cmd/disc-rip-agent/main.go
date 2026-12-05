@@ -13,6 +13,7 @@ import (
 
 	"github.com/fisaks/disc-rip-agent/internal/ffmpeg"
 	"github.com/fisaks/disc-rip-agent/internal/identity"
+	"github.com/fisaks/disc-rip-agent/internal/instance"
 	"github.com/fisaks/disc-rip-agent/internal/link"
 	"github.com/fisaks/disc-rip-agent/internal/makemkv"
 	"github.com/fisaks/disc-rip-agent/internal/selfupdate"
@@ -39,7 +40,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	agentDir := filepath.Join(configDir, "disc-rip-agent")
+	agentDir := filepath.Join(configDir, instance.AppName())
 	if *reset {
 		removed, err := identity.Remove(agentDir)
 		if err != nil {
@@ -93,7 +94,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		tempDir = filepath.Join(cacheDir, "disc-rip-agent", "rips")
+		tempDir = filepath.Join(cacheDir, instance.AppName(), "rips")
 	}
 	// What was saved stays: titles that are complete are converted without the disc. A title that was half written is dropped.
 	store, err := work.Open(tempDir)

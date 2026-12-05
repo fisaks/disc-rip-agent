@@ -6,6 +6,8 @@ import (
 	"errors"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/fisaks/disc-rip-agent/internal/instance"
 )
 
 // Guard holds the named mutex of this user's session.
@@ -13,7 +15,7 @@ type Guard struct{ handle windows.Handle }
 
 // Acquire takes the mutex, or returns ErrRunning when another agent of this session holds it.
 func Acquire() (*Guard, error) {
-	name, err := windows.UTF16PtrFromString(`Local\disc-rip-agent`)
+	name, err := windows.UTF16PtrFromString(`Local\` + instance.AppName())
 	if err != nil {
 		return nil, err
 	}
