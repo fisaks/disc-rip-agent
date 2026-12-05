@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fisaks/disc-rip-agent/internal/work"
 	"github.com/gorilla/websocket"
 )
 
@@ -186,5 +187,35 @@ func TestUpdateNowOfAnAgentThatDoesNotUpdateSaysFailed(t *testing.T) {
 	l.checkNow()
 	if got := nextState(t, messages); got != updateFailed {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestBusyWhileTheManifestHasWorkInProgress(t *testing.T) {
+	store, err := work.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &Link{Work: store}
+	if l.busy() {
+		t.Fatal("busy with an empty manifest")
+	}
+	// Nothing runs in the agent's own state, but the title is being ripped: that is work, e.g. in the moment between two steps.
+	if err := store.Begin("0123456789abcdef0123456789abcdef", []int{1}); err != nil {
+		t.Fatal(err)
+	}
+	if !l.busy() {
+		t.Fatal("not busy while a title is ripping")
+	}
+}
+
+func TestBusyWhileAScanRuns(t *testing.T) {
+	l := &Link{}
+	l.countScan(1)
+	if !l.busy() {
+		t.Fatal("not busy during a scan")
+	}
+	l.countScan(-1)
+	if l.busy() {
+		t.Fatal("busy after the scan")
 	}
 }

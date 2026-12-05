@@ -71,6 +71,8 @@ type Link struct {
 	rips   map[string]context.CancelFunc
 	// writeMu: a WebSocket takes one writer at a time.
 	writeMu sync.Mutex
+	// scans is how many scans run: an update would cut one short.
+	scans int
 	// converting is set while ffmpeg runs: one conversion at a time, whatever VID asks.
 	converting bool
 	// stopConvert ends the conversion that runs, and says which title it is: VID can ask to stop it.
@@ -319,6 +321,8 @@ func (l *Link) scan(ctx context.Context, conn *websocket.Conn, id string) {
 		result["error"] = "That is not an optical drive of this computer"
 	} else {
 		log.Printf("scanning %s", id)
+		l.countScan(1)
+		defer l.countScan(-1)
 		// MakeMKV reports many times a second: VID gets a change at most once per interval.
 		var lastSent time.Time
 		disc, err := makemkv.Scan(ctx, id, func(p makemkv.Progress) {
@@ -339,6 +343,12 @@ func (l *Link) scan(ctx context.Context, conn *websocket.Conn, id string) {
 	if err := l.write(conn, result); err != nil {
 		log.Printf("could not tell VID about the scan: %v", err)
 	}
+}
+
+func (l *Link) countScan(change int) {
+	l.ripsMu.Lock()
+	defer l.ripsMu.Unlock()
+	l.scans += change
 }
 
 // maxRipTitles is far more than a disc has.

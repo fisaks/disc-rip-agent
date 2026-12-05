@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/fisaks/disc-rip-agent/internal/selfupdate"
+	"github.com/fisaks/disc-rip-agent/internal/work"
 )
 
 const (
@@ -22,17 +23,30 @@ const (
 // idleWait is how often a waiting update looks again whether the agent has stopped working.
 var idleWait = 10 * time.Second
 
-// busy is true while a rip, a conversion or an upload runs: the agent restarts only when none does.
+// busy is true while a scan, a rip, a conversion or an upload runs: the agent restarts only when none does. The manifest is asked as well: a title
+// that is ripping, converting or waits to be sent is work in progress even in the moment between two of the steps, when nothing runs.
 func (l *Link) busy() bool {
 	l.ripsMu.Lock()
-	working := l.converting || len(l.rips) > 0
+	working := l.converting || len(l.rips) > 0 || l.scans > 0
 	l.ripsMu.Unlock()
 	l.filedMu.Lock()
-	defer l.filedMu.Unlock()
-	return working || len(l.uploads) > 0
+	uploading := len(l.uploads) > 0
+	l.filedMu.Unlock()
+	if working || uploading {
+		return true
+	}
+	if l.Work == nil {
+		return false
+	}
+	for _, item := range l.Work.List() {
+		if item.State == work.Ripping || item.State == work.Converting || item.State == work.Converted {
+			return true
+		}
+	}
+	return false
 }
 
-// Busy is true while a rip, a conversion or an upload runs.
+// Busy is true while a scan, a rip, a conversion or an upload runs.
 func (l *Link) Busy() bool { return l.busy() }
 
 // What the agent tells VID about the update, for the line on its card.
