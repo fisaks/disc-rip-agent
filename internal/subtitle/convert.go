@@ -11,6 +11,16 @@ import (
 // appears under its name only when it is complete. onProgress gets 0 to 100 while the pictures are read.
 func (r Recognizer) ConvertDVD(ctx context.Context, mkv string, stream int, language, to string, onProgress func(percent float64)) error {
 	cues, skipped, err := ReadDVD(ctx, mkv, stream)
+	return r.convert(ctx, cues, skipped, err, stream, language, to, onProgress)
+}
+
+// ConvertPGS is ConvertDVD for a PGS (Blu-ray) subtitle stream.
+func (r Recognizer) ConvertPGS(ctx context.Context, mkv string, stream int, language, to string, onProgress func(percent float64)) error {
+	cues, skipped, err := ReadPGS(ctx, mkv, stream)
+	return r.convert(ctx, cues, skipped, err, stream, language, to, onProgress)
+}
+
+func (r Recognizer) convert(ctx context.Context, cues []Cue, skipped int, err error, stream int, language, to string, onProgress func(percent float64)) error {
 	if err != nil {
 		return err
 	}

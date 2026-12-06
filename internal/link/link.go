@@ -92,6 +92,8 @@ type pictureSubtitle struct {
 	Suffix   string `json:"suffix"`
 	Language string `json:"language"`
 	Stream   int    `json:"stream"`
+	// Codec is the ffmpeg codec name of the track; "" is a DVD subtitle.
+	Codec string `json:"codec"`
 }
 
 type message struct {
@@ -552,7 +554,11 @@ func (l *Link) readPictureSubtitles(ctx context.Context, request message, mkv, b
 		phase := 2 + i
 		stage := "Reading subtitles (" + track.Language + ")"
 		l.convertProgress(request, phase, phases, 0, stage)
-		err := recognizer.ConvertDVD(ctx, mkv, track.Stream, track.Language, file, func(percent float64) {
+		convert := recognizer.ConvertDVD
+		if track.Codec == "hdmv_pgs_subtitle" {
+			convert = recognizer.ConvertPGS
+		}
+		err := convert(ctx, mkv, track.Stream, track.Language, file, func(percent float64) {
 			if time.Since(lastSent) < progressInterval {
 				return
 			}

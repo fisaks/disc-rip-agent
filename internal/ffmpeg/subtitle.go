@@ -56,6 +56,15 @@ func SubtitleData(ctx context.Context, file string, stream int) ([]byte, error) 
 	return out, nil
 }
 
+// SubtitleSup is a PGS (Blu-ray) subtitle stream as a .sup stream, the form internal/pgs reads.
+func SubtitleSup(ctx context.Context, file string, stream int) ([]byte, error) {
+	out, err := run(ctx, "ffmpeg", "-v", "error", "-nostdin", "-i", file, "-map", "0:s:"+strconv.Itoa(stream), "-c:s", "copy", "-f", "sup", "pipe:1")
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg could not read the subtitle stream: %w", err)
+	}
+	return out, nil
+}
+
 // SubtitleHeader is the extra data of a subtitle stream. For DVD subtitles it is the text of the .idx file: size, palette, time offset.
 func SubtitleHeader(ctx context.Context, file string, stream int) ([]byte, error) {
 	out, err := run(ctx, "ffprobe", "-v", "error", "-select_streams", "s:"+strconv.Itoa(stream), "-show_entries", "stream=extradata", "-show_data", "-of", "default=nw=1", file)

@@ -108,3 +108,35 @@ func TestConvertDVDRealFile(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A whole PGS track of a real Blu-ray rip (DISC_RIP_TEST_MKV, DISC_RIP_TEST_STREAM, DISC_RIP_TEST_LANGUAGE): the file is kept at DISC_RIP_TEST_OUT.
+func TestConvertPGSRealFile(t *testing.T) {
+	file, out := os.Getenv("DISC_RIP_TEST_MKV"), os.Getenv("DISC_RIP_TEST_OUT")
+	if file == "" || out == "" {
+		t.Skip("DISC_RIP_TEST_MKV and DISC_RIP_TEST_OUT are not set")
+	}
+	exe, err := tesseract.Locate()
+	if err != nil {
+		t.Skip(err)
+	}
+	stream, _ := strconv.Atoi(os.Getenv("DISC_RIP_TEST_STREAM"))
+	if err := (Recognizer{Exe: exe}).ConvertPGS(context.Background(), file, stream, os.Getenv("DISC_RIP_TEST_LANGUAGE"), out, func(float64) {}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCleanBarAsI(t *testing.T) {
+	for in, want := range map[string]string{
+		"| think we lost him.": "I think we lost him.",
+		"-| swear she said":    "-I swear she said",
+		"And | told him...":    "And I told him...",
+		"| don't know.":        "I don't know.",
+	} {
+		if got := Clean(in, "eng"); got != want {
+			t.Errorf("Clean(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := Clean("a | b", "swe"); got != "a | b" {
+		t.Errorf("other languages stay as they are: %q", got)
+	}
+}

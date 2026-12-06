@@ -16,6 +16,8 @@ var englishFixes = map[string]string{
 var (
 	word       = regexp.MustCompile(`[\p{L}\p{N}']+`)
 	blankLines = regexp.MustCompile(`\n{2,}`)
+	// The capital I of the Blu-ray subtitle font, read as a bar: "| think", "| don't". Only a bar that stands as a word is meant.
+	barAsI = regexp.MustCompile(`(^|[\s.-])\|($|[\s']|\.\.\.)`)
 )
 
 // Clean tidies the text of one cue: trailing space, and (English only) the l-for-I mistakes of whole words.
@@ -27,6 +29,7 @@ func Clean(text, language string) string {
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
 		if language == "eng" {
+			line = barAsI.ReplaceAllString(line, "${1}I${2}")
 			line = word.ReplaceAllStringFunc(line, func(w string) string {
 				if fixed, ok := englishFixes[w]; ok {
 					return fixed
